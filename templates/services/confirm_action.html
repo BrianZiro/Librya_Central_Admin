@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Confirm {{ action }} on {{ service.service_name }}?</h1>
+<form method="post">
+  {% csrf_token %}
+  <button class="btn btn-primary">Yes, {{ action }}</button>
+  <a class="btn btn-secondary" href="{% url 'services:detail' service.pk %}">Cancel</a>
+</form>
+{% endblock %}

@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Tenant Services</h1>
+<table class="table">
+  <thead><tr><th>Service</th><th>School</th><th>Port</th><th>Status</th><th>Last Check</th></tr></thead>
+  <tbody>
+    {% for s in services %}
+      <tr>
+        <td><a href="{% url 'services:detail' s.pk %}">{{ s.service_name }}</a></td>
+        <td>{{ s.school.name }}</td>
+        <td>{{ s.port }}</td>
+        <td><span class="badge badge-{{ s.status }}">{{ s.status }}</span></td>
+        <td>{{ s.last_health_check|date:"Y-m-d H:i"|default:"—" }}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="5" class="empty">No services.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

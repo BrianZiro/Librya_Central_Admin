@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Service: {{ service.service_name }}</h1>
+<p>School: {{ service.school.name }}</p>
+<p>Port: {{ service.port }}</p>
+<p>Status: {{ service.status }}</p>
+{% if service.last_error %}<pre class="error-box">{{ service.last_error }}</pre>{% endif %}
+
+<div class="btn-group">
+  <a class="btn btn-secondary" href="{% url 'services:action' service.pk 'start' %}">Start</a>
+  <a class="btn btn-secondary" href="{% url 'services:action' service.pk 'stop' %}">Stop</a>
+  <a class="btn btn-secondary" href="{% url 'services:action' service.pk 'restart' %}">Restart</a>
+  <a class="btn btn-secondary" href="{% url 'services:health' service.pk %}">Health Check</a>
+</div>
+{% endblock %}

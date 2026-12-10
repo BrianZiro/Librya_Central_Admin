@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Suspend {{ school.name }}?</h1>
+<form method="post">
+  {% csrf_token %}
+  <button class="btn btn-danger">Yes, suspend</button>
+  <a class="btn btn-secondary" href="{% url 'schools:detail' school.pk %}">Cancel</a>
+</form>
+{% endblock %}

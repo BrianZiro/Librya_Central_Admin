@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Retry provisioning?</h1>
+<form method="post">
+  {% csrf_token %}
+  <button class="btn btn-primary">Retry</button>
+  <a class="btn btn-secondary" href="{% url 'provisioning:detail' job.pk %}">Cancel</a>
+</form>
+{% endblock %}

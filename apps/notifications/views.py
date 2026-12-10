@@ -1,0 +1,21 @@
+from django.shortcuts import render, redirect, get_object_or_404
+from .models import Notification
+
+
+def notification_list(request):
+    notes = Notification.objects.filter(recipient=request.user)
+    return render(request, "notifications/list.html", {"notes": notes})
+
+
+def mark_read(request, pk):
+    note = get_object_or_404(Notification, pk=pk, recipient=request.user)
+    if request.method == "POST":
+        note.is_read = True
+        note.save(update_fields=["is_read"])
+    return redirect("notifications:list")
+
+
+def mark_all_read(request):
+    if request.method == "POST":
+        Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    return redirect("notifications:list")

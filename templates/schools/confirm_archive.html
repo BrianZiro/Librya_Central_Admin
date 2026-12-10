@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Archive {{ school.name }}?</h1>
+<p>This will set the tenant to archived. It will not delete the database.</p>
+<form method="post">
+  {% csrf_token %}
+  <button class="btn btn-danger">Archive</button>
+  <a class="btn btn-secondary" href="{% url 'schools:detail' school.pk %}">Cancel</a>
+</form>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h1>Notifications</h1>
+  <form method="post" action="{% url 'notifications:mark_all_read' %}">{% csrf_token %}
+    <button class="btn btn-secondary">Mark all read</button>
+  </form>
+</div>
+<ul class="list">
+  {% for n in notes %}
+    <li class="note note-{{ n.level }}">
+      <strong>{{ n.title }}</strong>
+      <p>{{ n.message }}</p>
+      <small>{{ n.created_at|date:"Y-m-d H:i" }} —
+        {% if not n.is_read %}
+          <form method="post" action="{% url 'notifications:mark_read' n.pk %}" style="display:inline">{% csrf_token %}
+            <button class="link-btn">Mark read</button>
+          </form>
+        {% else %}read{% endif %}
+      </small>
+    </li>
+  {% empty %}
+    <li class="empty">No notifications.</li>
+  {% endfor %}
+</ul>
+{% endblock %}

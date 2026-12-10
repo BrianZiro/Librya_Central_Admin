@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Audit Log</h1>
+<form class="filter-bar" method="get">
+  <select name="action">
+    <option value="">All actions</option>
+    {% for a in actions %}
+      <option value="{{ a }}" {% if a == action %}selected{% endif %}>{{ a }}</option>
+    {% endfor %}
+  </select>
+  <select name="object_type">
+    <option value="">All objects</option>
+    {% for o in object_types %}
+      <option value="{{ o }}" {% if o == obj_type %}selected{% endif %}>{{ o }}</option>
+    {% endfor %}
+  </select>
+  <select name="success">
+    <option value="">Any</option>
+    <option value="1" {% if success == "1" %}selected{% endif %}>Success</option>
+    <option value="0" {% if success == "0" %}selected{% endif %}>Failure</option>
+  </select>
+  <button class="btn btn-secondary">Filter</button>
+</form>
+<table class="table">
+  <thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Object</th><th>Success</th><th>Details</th></tr></thead>
+  <tbody>
+    {% for a in page %}
+      <tr>
+        <td>{{ a.created_at|date:"Y-m-d H:i:s" }}</td>
+        <td>{{ a.admin.username|default:"—" }}</td>
+        <td>{{ a.action }}</td>
+        <td>{{ a.object_type }} {{ a.object_id }}</td>
+        <td>{{ a.success|yesno:"Yes,No" }}</td>
+        <td><code>{{ a.details|truncatechars:80 }}</code></td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6" class="empty">No log entries.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% include "partials/pagination.html" with page=page %}
+{% endblock %}

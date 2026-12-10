@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ school.name }}{% endblock %}
+{% block content %}
+<div class="panel-header">
+  <h1>{{ school.name }}</h1>
+  <div class="btn-group">
+    <a class="btn btn-secondary" href="{% url 'schools:edit' school.pk %}">Edit</a>
+    {% if school.tenant_status == "active" %}
+      <a class="btn btn-secondary" href="{% url 'schools:suspend' school.pk %}">Suspend</a>
+    {% elif school.tenant_status == "suspended" %}
+      <a class="btn btn-secondary" href="{% url 'schools:reactivate' school.pk %}">Reactivate</a>
+    {% endif %}
+    <a class="btn btn-danger" href="{% url 'schools:archive' school.pk %}">Archive</a>
+  </div>
+</div>
+
+<section class="panel">
+  <h2>Details</h2>
+  <dl class="detail-grid">
+    <dt>Slug</dt><dd>{{ school.slug }}</dd>
+    <dt>Subdomain</dt><dd>{{ school.subdomain|default:"—" }}</dd>
+    <dt>Email</dt><dd>{{ school.email }}</dd>
+    <dt>Phone</dt><dd>{{ school.phone|default:"—" }}</dd>
+    <dt>County</dt><dd>{{ school.get_county_display }}</dd>
+    <dt>Category</dt><dd>{{ school.get_category_display }}</dd>
+    <dt>Status</dt><dd><span class="badge badge-{{ school.tenant_status }}">{{ school.get_tenant_status_display }}</span></dd>
+    <dt>Demo</dt><dd>{{ school.is_demo|yesno:"Yes,No" }}</dd>
+    <dt>Port</dt><dd>{{ school.app_port|default:"—" }}</dd>
+    <dt>DB name</dt><dd>{{ school.db_name|default:"—" }}</dd>
+    <dt>Service</dt><dd>{{ school.service_name|default:"—" }}</dd>
+    <dt>Created</dt><dd>{{ school.created_at|date:"Y-m-d H:i" }}</dd>
+    <dt>Updated</dt><dd>{{ school.updated_at|date:"Y-m-d H:i" }}</dd>
+  </dl>
+</section>
+
+<section class="panel">
+  <h2>Provisioning Jobs</h2>
+  <ul class="list">
+    {% for j in school.provisioning_jobs.all|slice:":10" %}
+      <li><a href="{% url 'provisioning:detail' j.pk %}">{{ j.created_at|date:"Y-m-d H:i" }}</a>
+        — <span class="badge">{{ j.status }}</span></li>
+    {% empty %}<li class="empty">No jobs yet.</li>{% endfor %}
+  </ul>
+</section>
+{% endblock %}

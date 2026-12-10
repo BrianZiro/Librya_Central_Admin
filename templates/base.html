@@ -1,0 +1,57 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Librya Central{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <span class="brand-mark">L</span>
+      <span class="brand-name">Librya Central</span>
+    </div>
+    <nav>
+      <a href="{% url 'dashboard:home' %}">Dashboard</a>
+      <a href="{% url 'schools:list' %}">Schools</a>
+      <a href="{% url 'provisioning:list' %}">Provisioning</a>
+      <a href="{% url 'subscriptions:plans' %}">Subscriptions</a>
+      <a href="{% url 'payments:list' %}">Payments</a>
+      <a href="{% url 'monitoring:index' %}">Monitoring</a>
+      <a href="{% url 'audit:list' %}">Audit Logs</a>
+      <a href="{% url 'notifications:list' %}">
+        Notifications
+        {% if unread_notifications %}<span class="pill">{{ unread_notifications }}</span>{% endif %}
+      </a>
+      <a href="{% url 'settings_app:index' %}">Settings</a>
+      <a href="{% url 'demo:index' %}">Demo</a>
+    </nav>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-btn" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+      <div class="topbar-right">
+        {% if user.is_authenticated %}
+          <a href="{% url 'profile' %}">{{ user.email|default:user.username }}</a>
+          <form method="post" action="{% url 'logout' %}">{% csrf_token %}
+            <button class="link-btn">Logout</button>
+          </form>
+        {% endif %}
+      </div>
+    </header>
+    {% if messages %}
+      <div class="messages">
+        {% for m in messages %}<div class="msg msg-{{ m.tags }}">{{ m }}</div>{% endfor %}
+      </div>
+    {% endif %}
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<script src="{% static 'js/app.js' %}"></script>
+</body>
+</html>

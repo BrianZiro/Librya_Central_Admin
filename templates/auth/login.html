@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Login · Librya Central{% endblock %}
+{% block content %}
+<div class="auth-card">
+  <h1>Sign in</h1>
+  {% if error %}<div class="msg msg-error">{{ error }}</div>{% endif %}
+  <form method="post">
+    {% csrf_token %}
+    <label>Username<input name="username" autocomplete="username" required></label>
+    <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary">Sign in</button>
+  </form>
+</div>
+{% endblock %}

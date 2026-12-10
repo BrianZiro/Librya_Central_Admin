@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h1>School Subscriptions</h1>
+  <a class="btn btn-primary" href="{% url 'subscriptions:create' %}">New Subscription</a>
+</div>
+<form class="filter-bar" method="get">
+  <select name="status">
+    <option value="">All</option>
+    {% for v,l in statuses %}
+      <option value="{{ v }}" {% if v == status %}selected{% endif %}>{{ l }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn btn-secondary">Filter</button>
+</form>
+<table class="table">
+  <thead><tr><th>School</th><th>Plan</th><th>Start</th><th>Expiry</th><th>Status</th><th>Payment</th></tr></thead>
+  <tbody>
+    {% for s in page %}
+      <tr>
+        <td><a href="{% url 'subscriptions:detail' s.pk %}">{{ s.school.name }}</a></td>
+        <td>{{ s.plan.name }}</td>
+        <td>{{ s.start_date }}</td>
+        <td>{{ s.expiry_date }}</td>
+        <td>{{ s.get_status_display }}</td>
+        <td>{{ s.get_payment_status_display }}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6" class="empty">No subscriptions.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% include "partials/pagination.html" with page=page %}
+{% endblock %}

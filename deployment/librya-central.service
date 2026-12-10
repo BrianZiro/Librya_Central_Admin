@@ -1,0 +1,16 @@
+[Unit]
+Description=Librya Central Administration
+After=network.target postgresql.service
+
+[Service]
+User=librya-central
+Group=librya-central
+WorkingDirectory=/var/www/Librya_Central_Admin
+EnvironmentFile=/var/www/Librya_Central_Admin/.env
+ExecStart=/var/www/Librya_Central_Admin/venv/bin/gunicorn config.wsgi:application -c /var/www/Librya_Central_Admin/deployment/gunicorn.conf.py
+Restart=always
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Librya Privileged Provisioner
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /opt/librya-provisioner/provisioner.py
+Restart=on-failure
+RuntimeDirectory=librya-provisioner
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

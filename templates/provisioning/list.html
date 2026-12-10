@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Provisioning Jobs{% endblock %}
+{% block content %}
+<h1>Provisioning Jobs</h1>
+<table class="table">
+  <thead><tr><th>School</th><th>Status</th><th>Step</th><th>Retries</th><th>Started</th><th></th></tr></thead>
+  <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td>{{ j.school.name }}</td>
+        <td><span class="badge badge-{{ j.status }}">{{ j.get_status_display }}</span></td>
+        <td>{{ j.current_step|default:"—" }}</td>
+        <td>{{ j.retry_count }}</td>
+        <td>{{ j.created_at|date:"Y-m-d H:i" }}</td>
+        <td><a href="{% url 'provisioning:detail' j.pk %}">View</a></td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="6" class="empty">No jobs.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

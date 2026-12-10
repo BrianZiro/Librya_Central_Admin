@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Subscription — {{ subscription.school.name }}</h1>
+<dl class="detail-grid">
+  <dt>Plan</dt><dd>{{ subscription.plan.name }}</dd>
+  <dt>Start</dt><dd>{{ subscription.start_date }}</dd>
+  <dt>Expiry</dt><dd>{{ subscription.expiry_date }}</dd>
+  <dt>Status</dt><dd>{{ subscription.get_status_display }}</dd>
+  <dt>Payment</dt><dd>{{ subscription.get_payment_status_display }}</dd>
+</dl>
+<form method="post">
+  {% csrf_token %}
+  <button name="action" value="renew" class="btn btn-primary">Renew</button>
+</form>
+{% endblock %}

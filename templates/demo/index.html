@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header">
+  <h1>Demo Management</h1>
+  <a class="btn btn-primary" href="{% url 'demo:create' %}">Create Demo</a>
+</div>
+<table class="table">
+  <thead><tr><th>Name</th><th>Slug</th><th>Status</th><th>Subdomain</th><th></th></tr></thead>
+  <tbody>
+    {% for s in demos %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td>{{ s.slug }}</td>
+        <td><span class="badge badge-{{ s.tenant_status }}">{{ s.get_tenant_status_display }}</span></td>
+        <td>{{ s.subdomain }}</td>
+        <td>
+          <a href="{% url 'schools:detail' s.pk %}">Details</a> ·
+          <a href="{% url 'demo:reset' s.pk %}">Reset</a>
+        </td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="5" class="empty">No demos.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

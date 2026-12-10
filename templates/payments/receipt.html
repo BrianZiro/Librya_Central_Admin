@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Payment Receipt</h1>
+<div class="panel">
+  <p><strong>School:</strong> {{ payment.school.name }}</p>
+  <p><strong>Amount:</strong> {{ payment.amount }} {{ payment.currency }}</p>
+  <p><strong>Date:</strong> {{ payment.payment_date }}</p>
+  <p><strong>Method:</strong> {{ payment.method }}</p>
+  <p><strong>Reference:</strong> {{ payment.reference }}</p>
+  <p><strong>Status:</strong> {{ payment.get_status_display }}</p>
+  {% if payment.notes %}<p><strong>Notes:</strong> {{ payment.notes }}</p>{% endif %}
+</div>
+<p><em>Manual payment record — not a bank-verified proof.</em></p>
+{% endblock %}
