@@ -1,52 +1,63 @@
 from django.shortcuts import render
-from django.db.models import Count, Q
-from apps.schools.models import School
-from apps.provisioning.models import ProvisioningJob
-from apps.subscriptions.models import Subscription
-from apps.monitoring.services import get_system_snapshot
+from core.mixins import require_superuser
+from core.redaction import safe_error
+from .models import School
 
 
+@require_superuser
 def dashboard(request):
     schools = School.objects.all()
-    total = schools.count()
     active = schools.filter(tenant_status="active").count()
     suspended = schools.filter(tenant_status="suspended").count()
-    demos = schools.filter(is_demo=True).count()
-    failed_jobs = ProvisioningJob.objects.filter(status="failed").count()
+    provisioning = schools.filter(tenant_status="provisioning").count()
+    failed_schools = schools.filter(tenant_status="failed").count()
+    demos_total = schools.filter(is_demo=True).count()
+    demos_active = schools.filter(
+        is_demo=True, tenant_status="active",
+        demo_expires_at__gt=__import__("django.utils.timezone", fromlist=["now"]).now()
+    ).count()
 
-    # Subscription counts
-    active_subs = Subscription.objects.filter(status="active").count()
-    expired_subs = Subscription.objects.filter(status="expired").count()
+    from apps.provisioning.models import ProvisioningJob, JobStatus
+    active_jobs = ProvisioningJob.objects.filter(
+        status__in=[
+            JobStatus.PENDING, JobStatus.VALIDATING, JobStatus.DB_CREATION,
+            JobStatus.ENV_SETUP, JobStatus.WEBSERVER_CONFIG,
+            JobStatus.MIGRATION, JobStatus.ACCOUNT_CREATION,
+            JobStatus.SERVICE_STARTUP, JobStatus.HEALTH_CHECK,
+        ]
+    ).count()
+    failed_jobs = ProvisioningJob.objects.filter(status=JobStatus.FAILED).count()
+    attention_jobs = ProvisioningJob.objects.filter(status=JobStatus.ATTENTION).count()
 
-    recently_registered = schools.order_by("-created_at")[:8]
-    recent_jobs = ProvisioningJob.objects.select_related("school").order_by("-created_at")[:8]
-
-    # Cross-app imports deferred to avoid circular dependency
     from apps.audit.models import AuditLog
     from apps.databases.models import TenantDatabase
     from apps.services.models import TenantService
 
-    recent_activity = AuditLog.objects.select_related("admin").order_by("-created_at")[:10]
-
-    tenant_dbs = TenantDatabase.objects.count() if hasattr(TenantDatabase, "objects") else 0
-    services = TenantService.objects.all()
-    running_services = services.filter(status="running").count() if hasattr(services, "filter") else 0
-
-    snapshot = get_system_snapshot()  # cached; see monitoring app
-
     context = {
-        "total_schools": total,
+        "total_schools": schools.count(),
         "active_schools": active,
         "suspended_schools": suspended,
-        "demo_schools": demos,
+        "provisioning_schools": provisioning,
+        "failed_schools": failed_schools,
+        "demo_schools": demos_total,
+        "active_demos": demos_active,
+        "active_jobs": active_jobs,
         "failed_jobs": failed_jobs,
-        "active_subscriptions": active_subs,
-        "expired_subscriptions": expired_subs,
-        "tenant_databases": tenant_dbs,
-        "running_services": running_services,
-        "recent_schools": recently_registered,
-        "recent_jobs": recent_jobs,
-        "recent_activity": recent_activity,
-        "snapshot": snapshot,
+        "attention_jobs": attention_jobs,
+        "tenant_databases": TenantDatabase.objects.count(),
+        "running_services": TenantService.objects.filter(status="running").count(),
+        "recent_schools": schools.order_by("-created_at")[:8],
+        "recent_jobs": ProvisioningJob.objects.select_related("school").order_by("-created_at")[:8],
+        "recent_activity": AuditLog.objects.select_related("admin").order_by("-created_at")[:10],
+        "snapshot": None,
+        "monitoring_error": None,
     }
+
+    # Never crash the dashboard if monitoring fails.
+    try:
+        from apps.monitoring.services import get_system_snapshot
+        context["snapshot"] = get_system_snapshot()
+    except Exception as exc:
+        context["monitoring_error"] = safe_error(exc, 200)
+
     return render(request, "dashboard/index.html", context)

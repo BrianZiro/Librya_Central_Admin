@@ -1,0 +1,24 @@
+[Unit]
+Description=Librya Provisioning Worker
+After=network.target postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=librya-central
+Group=librya-central
+WorkingDirectory=/var/www/Librya_Central_Admin
+EnvironmentFile=/var/www/Librya_Central_Admin/.env
+ExecStart=/var/www/Librya_Central_Admin/venv/bin/python manage.py run_provisioning_worker
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+StandardOutput=journal
+StandardError=journal
+
+# Kill any stuck children after 15 minutes
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

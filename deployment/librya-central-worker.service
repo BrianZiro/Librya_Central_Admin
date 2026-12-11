@@ -1,0 +1,16 @@
+[Unit]
+Description=Librya Central Provisioning Worker
+After=network.target postgresql.service librya-central.service
+
+[Service]
+Type=oneshot
+User=librya-central
+Group=librya-central
+WorkingDirectory=/var/www/Librya_Central_Admin
+EnvironmentFile=/var/www/Librya_Central_Admin/.env
+ExecStart=/var/www/Librya_Central_Admin/venv/bin/python manage.py process_pending_jobs
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

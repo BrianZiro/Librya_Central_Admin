@@ -1,23 +1,26 @@
+import logging
 from django.contrib.auth.views import redirect_to_login
-from django.http import HttpResponseForbidden
+from django.http import HttpResponseForbidden, HttpResponseServerError
+
+logger = logging.getLogger("django.security")
+
+PUBLIC_PATH_PREFIXES = (
+    "/login/",
+    "/logout/",
+    "/password-reset/",
+    "/reset/",
+    "/static/",
+    "/media/",
+    "/admin/login/",
+)
 
 
 class AdminOnlyMiddleware:
     """
-    Ensures every non-auth page requires an authenticated superuser.
-    Login and logout flows are handled separately by their views.
+    Every non-public path requires an authenticated superuser.
+    Monitoring failures must not crash the dashboard; those are handled
+    at the view level, not here.
     """
-
-    PUBLIC_PATHS = {
-        "/login/",
-        "/logout/",
-        "/password-reset/",
-        "/password-reset/done/",
-        "/reset/",
-        "/reset/done/",
-        "/static/",
-        "/media/",
-    }
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -27,9 +30,19 @@ class AdminOnlyMiddleware:
         if path.startswith("/admin/"):
             return self.get_response(request)
 
-        is_public = any(path.startswith(p) for p in self.PUBLIC_PATHS)
-        if not is_public and not request.user.is_authenticated:
+        if any(path.startswith(p) for p in PUBLIC_PATH_PREFIXES):
+            return self.get_response(request)
+
+        if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path())
-        if not is_public and request.user.is_authenticated and not request.user.is_superuser:
-            return HttpResponseForbidden("Central administration is restricted to superusers.")
+
+        if not request.user.is_superuser:
+            logger.warning(
+                "Non-superuser attempted central admin access: user=%s path=%s ip=%s",
+                request.user.username, path, request.META.get("REMOTE_ADDR"),
+            )
+            return HttpResponseForbidden(
+                "Central administration is restricted to superusers."
+            )
+
         return self.get_response(request)

@@ -1,9 +1,8 @@
-from django.contrib.auth import authenticate, login
+from django.contrib import messages
+from django.contrib.auth import authenticate, login, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import PasswordChangeForm
-from django.contrib.auth import update_session_auth_hash
-from django.contrib import messages
-from django.shortcuts import render, redirect
+from django.shortcuts import redirect, render
 from django_ratelimit.decorators import ratelimit
 
 
@@ -19,6 +18,7 @@ def login_view(request):
         if user is not None and user.is_superuser and user.is_active:
             login(request, user)
             return redirect(request.GET.get("next") or "/dashboard/")
+        # Do not leak whether the username exists.
         error = "Invalid credentials or insufficient privileges."
     return render(request, "auth/login.html", {"error": error})
 

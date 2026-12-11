@@ -5,7 +5,9 @@ from .models import School
 class SchoolCreateForm(forms.ModelForm):
     initial_admin_full_name = forms.CharField(max_length=200)
     initial_admin_email = forms.EmailField()
-    initial_admin_password = forms.CharField(widget=forms.PasswordInput, min_length=12)
+    initial_admin_password = forms.CharField(
+        widget=forms.PasswordInput, min_length=12, strip=False
+    )
 
     class Meta:
         model = School

@@ -1,23 +1,10 @@
 """
-Lightweight in-process enqueue with a thread pool.
+Job enqueueing is intentionally durable and does not use in-process threads.
 
-For a full production deployment, replace this with systemd-managed
-worker processes or Celery/RQ. This file intentionally stays small so
-that the rest of the codebase is agnostic.
+A systemd-managed worker claims and executes jobs from the database.
 """
-import logging
-import threading
-from .services import run_provisioning_job
-
-logger = logging.getLogger("apps.provisioning")
 
 
 def enqueue_job(job_id):
-    def _run():
-        try:
-            run_provisioning_job(job_id)
-        except Exception:
-            logger.exception("Unhandled worker error for job=%s", job_id)
-
-    t = threading.Thread(target=_run, daemon=True)
-    t.start()
+    # No-op: the database row is the queue. Persistent workers poll it.
+    return str(job_id)

@@ -1,29 +1,30 @@
-"""
-Explicit allowlist of privileged operations the web application
-may request from the privileged provisioning helper.
-"""
+"""Allowlisted privileged operations the web process may request."""
 
-ALLOWED_OPERATIONS = {
+ALLOWED_OPERATIONS = frozenset({
     "ping",
+    "allocate_port",
     "create_tenant_database",
-    "drop_temp_database",
     "create_tenant_role",
-    "rotate_tenant_credentials",
     "write_tenant_env",
     "create_tenant_directory",
     "write_tenant_service",
-    "remove_tenant_service",
     "write_nginx_site",
-    "remove_nginx_site",
     "nginx_test",
     "nginx_reload",
-    "systemctl_tenant_action",   # start|stop|restart|status
+    "systemctl_tenant_action",
     "tenant_migrate",
     "tenant_create_superuser",
     "tenant_health_check",
     "tenant_db_size",
     "tenant_db_backup",
     "tenant_db_restore",
-    "allocate_port",
     "delete_temp_database",
-}
+})
+
+SENSITIVE_OPERATIONS = frozenset({
+    "create_tenant_role",
+    "write_tenant_env",
+    "tenant_create_superuser",
+    "delete_temp_database",
+    "tenant_db_restore",
+})

@@ -1,10 +1,13 @@
-from django.shortcuts import render, redirect
-from django.core.cache import cache
+from django.shortcuts import redirect, render
+from core.mixins import require_superuser
 from .services import get_system_snapshot
 
 
+@require_superuser
 def monitoring_index(request):
-    if request.GET.get("refresh"):
-        cache.delete_many(["mon:disk", "mon:cpu", "mon:memory", "mon:pg", "mon:nginx"])
-        return redirect("monitoring:index")
-    return render(request, "monitoring/index.html", {"snapshot": get_system_snapshot()})
+    force = request.GET.get("refresh") == "1"
+    if force:
+        snapshot = get_system_snapshot(force_refresh=True)
+    else:
+        snapshot = get_system_snapshot()
+    return render(request, "monitoring/index.html", {"snapshot": snapshot})

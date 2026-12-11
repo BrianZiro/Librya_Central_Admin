@@ -3,22 +3,25 @@ from django.core.exceptions import ValidationError
 
 SLUG_RE = re.compile(r"^[a-z][a-z0-9\-]{1,62}$")
 TENANT_DB_RE = re.compile(r"^librya_[a-z0-9_]{1,50}_db$")
+TENANT_DB_USER_RE = re.compile(r"^librya_[a-z0-9_]{1,50}_user$")
 SERVICE_RE = re.compile(r"^librya-[a-z0-9\-]{1,62}$")
-PORT_MIN = 1024
-PORT_MAX = 65535
+DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?)+$")
+PORT_MIN, PORT_MAX = 1024, 65535
+
+PILOT_DB_NAME = "librya_db"
+PILOT_DB_USER = "librya_user"
+RESERVED_SLUGS = {"admin", "www", "api", "mail", "smtp", "ftp", "pilot"}
 
 
 def validate_slug(value: str) -> str:
     value = (value or "").strip().lower()
     if not SLUG_RE.match(value):
         raise ValidationError(
-            "Slug must start with a letter and contain only lowercase letters, digits, and hyphens."
+            "Slug must start with a letter and contain only lowercase "
+            "letters, digits, and hyphens (2-63 characters)."
         )
-    if value in {"admin", "www", "api", "mail", "demo", "smtp", "ftp"}:
-        # demo is reserved only at provisioning level for demo tenant,
-        # but disallowing generic conflict is safer — admin is CRITICAL.
-        if value in {"admin", "www", "api", "mail", "smtp", "ftp"}:
-            raise ValidationError(f"'{value}' is a reserved slug.")
+    if value in RESERVED_SLUGS:
+        raise ValidationError(f"'{value}' is a reserved slug.")
     return value
 
 
@@ -31,20 +34,31 @@ def validate_port(value: int) -> int:
 
 
 def validate_db_name(value: str) -> str:
-    if not TENANT_DB_RE.match(value):
+    if not TENANT_DB_RE.match(value or ""):
         raise ValidationError("Invalid tenant database name format.")
+    if value == PILOT_DB_NAME:
+        raise ValidationError("Pilot database is off-limits.")
+    return value
+
+
+def validate_db_user(value: str) -> str:
+    if not TENANT_DB_USER_RE.match(value or ""):
+        raise ValidationError("Invalid tenant database user format.")
+    if value == PILOT_DB_USER:
+        raise ValidationError("Pilot user is off-limits.")
     return value
 
 
 def validate_service_name(value: str) -> str:
-    if not SERVICE_RE.match(value):
+    if not SERVICE_RE.match(value or ""):
         raise ValidationError("Invalid tenant service name format.")
     return value
 
 
 def validate_domain(value: str) -> str:
-    if not re.match(r"^[a-z0-9\.\-]+$", value or ""):
+    value = (value or "").lower()
+    if not DOMAIN_RE.match(value):
         raise ValidationError("Invalid domain.")
-    if ".." in value or value.startswith(".") or value.endswith("."):
+    if value.endswith("..") or value.startswith(".") or value.endswith("."):
         raise ValidationError("Invalid domain.")
     return value

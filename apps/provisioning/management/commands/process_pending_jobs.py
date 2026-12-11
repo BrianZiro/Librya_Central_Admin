@@ -1,16 +1,26 @@
+"""
+One-shot variant: recover stale jobs, then drain the queue once.
+Useful for cron or manual operations.
+"""
+
 from django.core.management.base import BaseCommand
-from apps.provisioning.models import ProvisioningJob, JobStatus
-from apps.provisioning.services import run_provisioning_job
+from apps.provisioning.worker import (
+    claim_next_job, run_one_job, recover_stale_jobs, worker_id,
+)
 
 
 class Command(BaseCommand):
-    help = "Process all pending provisioning jobs (safe for systemd timer)."
+    help = "Process all pending provisioning jobs, then exit."
 
     def handle(self, *args, **options):
-        pending = ProvisioningJob.objects.filter(status=JobStatus.PENDING)
-        for job in pending:
-            self.stdout.write(f"Processing job {job.pk} ({job.school.slug})")
-            try:
-                run_provisioning_job(job.pk)
-            except Exception as exc:
-                self.stderr.write(f"Failed: {exc}")
+        wid = worker_id()
+        recover_stale_jobs()
+        processed = 0
+        while True:
+            job = claim_next_job(wid)
+            if job is None:
+                break
+            self.stdout.write(f"Processing job {job.pk} (school={job.school.slug})")
+            run_one_job(job, wid)
+            processed += 1
+        self.stdout.write(self.style.SUCCESS(f"Processed {processed} job(s)."))

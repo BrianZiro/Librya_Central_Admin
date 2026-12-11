@@ -1,7 +1,8 @@
 import logging
 from django.utils import timezone
 from core.infrastructure.runner import call_provisioner, ProvisionerError
-from apps.audit.services import record_audit
+from core.redaction import safe_error
+from core.services.audit import audit
 from .models import TenantService
 
 logger = logging.getLogger("apps.services")
@@ -9,44 +10,71 @@ logger = logging.getLogger("apps.services")
 ALLOWED_ACTIONS = {"start", "stop", "restart", "status"}
 
 
+def _record_audit(service, action, ok, details, initiated_by):
+    audit(admin=initiated_by, action=f"service.{action}",
+          object_type="TenantService", object_id=str(service.pk),
+          success=ok, details=details)
+
+
 def perform_action(service: TenantService, action: str, initiated_by=None) -> dict:
     if action not in ALLOWED_ACTIONS:
         raise ValueError(f"Illegal service action: {action}")
+
     try:
         result = call_provisioner("systemctl_tenant_action", {
             "service_name": service.service_name, "action": action,
         })
+        ok = bool(result.get("ok"))
         if action == "restart":
             service.last_restart = timezone.now()
-            service.status = "running" if result.get("ok") else "failed"
+        service.status = (
+            TenantService.State.RUNNING if ok else TenantService.State.DEGRADED
+        )
         service.save()
-        record_audit(admin=initiated_by, action=f"service.{action}",
-                     object_type="TenantService", object_id=str(service.pk),
-                     success=result.get("ok", False),
-                     details={"output": result.get("output", "")[:500]})
+        _record_audit(service, action, ok,
+                      {"output": (result.get("output") or "")[:300]}, initiated_by)
         return result
     except ProvisionerError as exc:
-        service.last_error = str(exc)[:1000]
-        service.status = "failed"
+        msg = safe_error(exc, 500)
+        service.last_error = msg
+        service.status = TenantService.State.UNREACHABLE
         service.save()
-        record_audit(admin=initiated_by, action=f"service.{action}",
-                     object_type="TenantService", object_id=str(service.pk),
-                     success=False, details={"error": str(exc)[:500]})
-        logger.exception("Service action failed: %s %s", service.service_name, action)
-        return {"ok": False, "error": str(exc)}
+        _record_audit(service, action, False, {"error": msg}, initiated_by)
+        logger.exception("Service action failed: %s %s",
+                         service.service_name, action)
+        return {"ok": False, "error": msg}
 
 
 def check_health(service: TenantService) -> dict:
+    """
+    Distinguishes:
+      - command success (helper reachable)
+      - healthy (HTTP endpoint responds)
+      - unreachable (helper unreachable)
+    """
     try:
         result = call_provisioner("tenant_health_check", {
             "slug": service.school.slug, "port": service.port,
         })
+        healthy = bool(result.get("healthy"))
         service.last_health_check = timezone.now()
-        service.status = "running" if result.get("healthy") else "degraded"
+        service.status = (
+            TenantService.State.RUNNING if healthy
+            else TenantService.State.DEGRADED
+        )
+        service.last_error = "" if healthy else (result.get("detail") or "")[:500]
         service.save()
-        return result
+        return {
+            "healthy": healthy,
+            "detail": result.get("detail", ""),
+            "checked_at": service.last_health_check.isoformat(),
+        }
     except ProvisionerError as exc:
-        service.last_error = str(exc)[:500]
-        service.status = "unreachable"
+        msg = safe_error(exc, 500)
+        service.last_error = msg
+        service.status = TenantService.State.UNREACHABLE
+        service.last_health_check = timezone.now()
         service.save()
-        return {"healthy": False, "detail": str(exc)}
+        return {"healthy": False, "detail": msg,
+                "checked_at": service.last_health_check.isoformat(),
+                "unknown": True}

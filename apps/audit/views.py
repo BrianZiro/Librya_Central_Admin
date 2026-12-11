@@ -1,8 +1,10 @@
 from django.core.paginator import Paginator
 from django.shortcuts import render
+from core.mixins import require_superuser
 from .models import AuditLog
 
 
+@require_superuser
 def audit_list(request):
     qs = AuditLog.objects.select_related("admin").order_by("-created_at")
     action = request.GET.get("action", "").strip()
@@ -22,5 +24,6 @@ def audit_list(request):
     return render(request, "audit/list.html", {
         "page": paginator.get_page(request.GET.get("page")),
         "action": action, "obj_type": obj_type, "success": success,
-        "actions": actions, "object_types": [t for t in object_types if t],
+        "actions": actions,
+        "object_types": [t for t in object_types if t],
     })

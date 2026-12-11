@@ -1,6 +1,7 @@
 import uuid
-from django.db import models
 from django.core.validators import MinLengthValidator
+from django.db import models
+from core.crypto import encrypt, decrypt
 from core.infrastructure.validators import validate_slug
 
 
@@ -50,10 +51,13 @@ class School(models.Model):
         max_length=20, choices=TenantStatus.choices, default=TenantStatus.PENDING
     )
     is_demo = models.BooleanField(default=False)
+    demo_expires_at = models.DateTimeField(null=True, blank=True)  # Problem 8
 
+    # Tenant infra
     db_name = models.CharField(max_length=100, blank=True)
     db_user = models.CharField(max_length=100, blank=True)
-    db_password_enc = models.CharField(max_length=255, blank=True)  # encrypted at rest
+    # Stored as ciphertext; access via .db_password property only.
+    db_password_enc = models.TextField(blank=True)
     app_port = models.PositiveIntegerField(null=True, blank=True)
     service_name = models.CharField(max_length=100, blank=True)
     env_path = models.CharField(max_length=255, blank=True)
@@ -67,7 +71,14 @@ class School(models.Model):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["tenant_status"]),
+            models.Index(fields=["is_demo"]),
             models.Index(fields=["county"]),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(db_name="") | ~models.Q(db_name="librya_db"),
+                name="school_not_pilot_db",
+            ),
         ]
 
     def __str__(self):
@@ -76,3 +87,24 @@ class School(models.Model):
     @property
     def expected_subdomain(self):
         return f"{self.slug}.librya.co.ke"
+
+    # --- Credential helpers (Problem 3) ---
+
+    @property
+    def db_password(self) -> str:
+        return decrypt(self.db_password_enc) if self.db_password_enc else ""
+
+    @db_password.setter
+    def db_password(self, value: str) -> None:
+        self.db_password_enc = encrypt(value) if value else ""
+
+    def clear_db_password(self) -> None:
+        self.db_password_enc = ""
+        self.save(update_fields=["db_password_enc", "updated_at"])
+
+    @property
+    def is_expired_demo(self) -> bool:
+        from django.utils import timezone
+        if not self.is_demo or not self.demo_expires_at:
+            return False
+        return self.demo_expires_at <= timezone.now()

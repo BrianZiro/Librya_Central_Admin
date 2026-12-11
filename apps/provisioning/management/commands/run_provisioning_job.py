@@ -1,13 +1,22 @@
+"""
+Force-execute one job synchronously, bypassing the queue.
+Intended for administrators and tests.
+"""
+
 from django.core.management.base import BaseCommand
-from apps.provisioning.services import run_provisioning_job
+from apps.provisioning.models import ProvisioningJob
+from apps.provisioning.services import execute_job
+from apps.provisioning.worker import worker_id
 
 
 class Command(BaseCommand):
-    help = "Execute a provisioning job synchronously (used by systemd worker)."
+    help = "Execute one provisioning job synchronously."
 
     def add_arguments(self, parser):
         parser.add_argument("job_id", type=str)
 
     def handle(self, *args, **options):
-        run_provisioning_job(options["job_id"])
-        self.stdout.write(self.style.SUCCESS(f"Job {options['job_id']} finished."))
+        job = ProvisioningJob.objects.get(pk=options["job_id"])
+        execute_job(str(job.pk), worker_id())
+        job.refresh_from_db()
+        self.stdout.write(f"Job {job.pk} finished with status: {job.status}")
