@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django.contrib.humanize",
+    "apps.accounts",
     "apps.schools",
     "apps.provisioning",
     "apps.databases",
