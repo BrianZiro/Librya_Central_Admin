@@ -1,16 +1,43 @@
 import logging
+from django.core.cache import cache
 from django.utils import timezone
 from core.infrastructure.runner import call_provisioner, ProvisionerError
 from core.redaction import safe_error
 from core.services.audit import audit
-from .models import TenantDatabase, DatabaseBackup
+from .models import DatabaseBackup, TenantDatabase
 
 logger = logging.getLogger("apps.databases")
 
+PILOT_DB = "librya_db"
 
-def check_connection(db: TenantDatabase) -> dict:
-    if db.db_name == "librya_db":
+
+def check_connectivity(db: TenantDatabase) -> dict:
+    """
+    Cheap liveness check. Cache 30 s to avoid hammering the helper
+    on every page load (M1).
+    """
+    if db.db_name == PILOT_DB:
         return {"ok": False, "error": "Refusing to check pilot database."}
+
+    key = f"dbconn:{db.pk}"
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+
+    try:
+        result = call_provisioner("tenant_db_connectivity", {"db_name": db.db_name})
+        out = {"ok": bool(result.get("ok"))}
+        cache.set(key, out, 30)
+        return out
+    except ProvisionerError as exc:
+        out = {"ok": False, "error": safe_error(exc, 200)}
+        cache.set(key, out, 10)
+        return out
+
+
+def refresh_size(db: TenantDatabase) -> dict:
+    if db.db_name == PILOT_DB:
+        return {"ok": False, "error": "Refusing to size pilot database."}
     try:
         result = call_provisioner("tenant_db_size", {"db_name": db.db_name})
         size = result.get("size_mb")
@@ -19,17 +46,16 @@ def check_connection(db: TenantDatabase) -> dict:
         )
         return {"ok": True, "size_mb": size}
     except ProvisionerError as exc:
-        return {"ok": False, "error": safe_error(exc, 300)}
+        return {"ok": False, "error": safe_error(exc, 200)}
 
 
 def create_backup(db: TenantDatabase, initiated_by=None) -> DatabaseBackup:
-    if db.db_name == "librya_db":
+    if db.db_name == PILOT_DB:
         raise ValueError("Refusing to back up pilot database.")
 
     backup = DatabaseBackup.objects.create(
         database=db, status=DatabaseBackup.Status.RUNNING, triggered_by=initiated_by,
     )
-
     try:
         result = call_provisioner("tenant_db_backup", {"db_name": db.db_name})
         path = result.get("path", "")
@@ -60,3 +86,33 @@ def create_backup(db: TenantDatabase, initiated_by=None) -> DatabaseBackup:
               success=False, details={"error": backup.error})
 
     return backup
+
+
+def restore_backup(db: TenantDatabase, backup: DatabaseBackup,
+                   initiated_by=None) -> dict:
+    """
+    Restore to a NEW database. Never overwrites the live database.
+    Cutover must be a separate, explicitly-approved operation.
+    """
+    if db.db_name == PILOT_DB:
+        raise ValueError("Refusing to restore pilot database.")
+    if backup.database_id != db.pk:
+        raise ValueError("Backup does not belong to this database.")
+    if backup.status != DatabaseBackup.Status.COMPLETED:
+        raise ValueError("Cannot restore from an incomplete backup.")
+
+    try:
+        result = call_provisioner("tenant_db_restore", {
+            "db_name": db.db_name,
+            "backup_path": backup.file_path,
+        })
+        audit(admin=initiated_by, action="backup.restore_to_temp",
+              object_type="TenantDatabase", object_id=str(db.pk),
+              success=True, details={"restore_db": result.get("restore_db", "")})
+        return {"ok": True, "restore_db": result.get("restore_db")}
+    except ProvisionerError as exc:
+        msg = safe_error(exc, 500)
+        audit(admin=initiated_by, action="backup.restore_to_temp",
+              object_type="TenantDatabase", object_id=str(db.pk),
+              success=False, details={"error": msg})
+        return {"ok": False, "error": msg}

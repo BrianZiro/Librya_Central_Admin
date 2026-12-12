@@ -8,6 +8,7 @@ from apps.schools.models import School
 
 class JobStatus(models.TextChoices):
     PENDING = "pending", "Pending"
+    CLAIMED = "claimed", "Claimed"
     VALIDATING = "validating", "Validating"
     DB_CREATION = "database_creation", "Database Creation"
     ENV_SETUP = "environment_setup", "Environment Setup"
@@ -21,49 +22,39 @@ class JobStatus(models.TextChoices):
     ATTENTION = "requires_attention", "Requires Attention"
 
 
-# States that will never automatically resume.
-TERMINAL_STATES = {JobStatus.COMPLETED, JobStatus.ATTENTION}
-# State from which an admin can retry (previous attempt failed safely).
-RETRYABLE_STATES = {JobStatus.FAILED}
+# States a worker is actively running.
+IN_FLIGHT_STATES = {
+    JobStatus.CLAIMED, JobStatus.VALIDATING, JobStatus.DB_CREATION,
+    JobStatus.ENV_SETUP, JobStatus.WEBSERVER_CONFIG, JobStatus.MIGRATION,
+    JobStatus.ACCOUNT_CREATION, JobStatus.SERVICE_STARTUP, JobStatus.HEALTH_CHECK,
+}
 
-# Valid transitions (Problem 2)
+# Never automatically resume.
+TERMINAL_STATES = {JobStatus.COMPLETED}
+
+# No worker owns them; admin must decide.
+ATTENTION_STATES = {JobStatus.ATTENTION}
+
+# States from which an admin can requeue.
+RETRYABLE_STATES = {JobStatus.FAILED, JobStatus.ATTENTION}
+
 ALLOWED_TRANSITIONS = {
-    JobStatus.PENDING: {
-        JobStatus.VALIDATING, JobStatus.FAILED, JobStatus.ATTENTION,
-        JobStatus.PENDING,   # no-op
+    JobStatus.PENDING: {JobStatus.CLAIMED, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.CLAIMED: {
+        JobStatus.VALIDATING, JobStatus.PENDING,  # release
+        JobStatus.FAILED, JobStatus.ATTENTION,
     },
-    JobStatus.VALIDATING: {
-        JobStatus.DB_CREATION, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.DB_CREATION: {
-        JobStatus.ENV_SETUP, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.ENV_SETUP: {
-        JobStatus.WEBSERVER_CONFIG, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.WEBSERVER_CONFIG: {
-        JobStatus.MIGRATION, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.MIGRATION: {
-        JobStatus.ACCOUNT_CREATION, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.ACCOUNT_CREATION: {
-        JobStatus.SERVICE_STARTUP, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.SERVICE_STARTUP: {
-        JobStatus.HEALTH_CHECK, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.HEALTH_CHECK: {
-        JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.ATTENTION,
-    },
-    JobStatus.FAILED: {
-        JobStatus.PENDING,  # admin retry
-        JobStatus.FAILED,   # no-op
-    },
-    JobStatus.ATTENTION: {
-        JobStatus.PENDING,  # admin retry after intervention
-    },
+    JobStatus.VALIDATING: {JobStatus.DB_CREATION, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.DB_CREATION: {JobStatus.ENV_SETUP, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.ENV_SETUP: {JobStatus.WEBSERVER_CONFIG, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.WEBSERVER_CONFIG: {JobStatus.MIGRATION, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.MIGRATION: {JobStatus.ACCOUNT_CREATION, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.ACCOUNT_CREATION: {JobStatus.SERVICE_STARTUP, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.SERVICE_STARTUP: {JobStatus.HEALTH_CHECK, JobStatus.FAILED, JobStatus.ATTENTION},
+    JobStatus.HEALTH_CHECK: {JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.ATTENTION},
     JobStatus.COMPLETED: set(),
+    JobStatus.FAILED: {JobStatus.PENDING},
+    JobStatus.ATTENTION: {JobStatus.PENDING},
 }
 
 
@@ -85,14 +76,17 @@ class ProvisioningJob(models.Model):
     last_error = models.TextField(blank=True)
     diagnostic_output = models.TextField(blank=True)
 
-    # Worker ownership (Problem 1)
+    # Worker ownership.
     worker_id = models.CharField(max_length=120, blank=True, db_index=True)
     claimed_at = models.DateTimeField(null=True, blank=True)
     heartbeat_at = models.DateTimeField(null=True, blank=True)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
 
-    # Credentials (Problem 3). Encrypted at rest via core.crypto.
+    # Contract version at creation (see Phase 1).
+    env_contract_version = models.CharField(max_length=16, blank=True)
+
+    # Credentials (encrypted).
     admin_full_name = models.CharField(max_length=200, blank=True)
     admin_email = models.EmailField(blank=True)
     admin_password_enc = models.TextField(blank=True)
@@ -107,27 +101,20 @@ class ProvisioningJob(models.Model):
             models.Index(fields=["worker_id", "heartbeat_at"]),
         ]
         constraints = [
-            # Only one active job per school (Problem 2, prevents duplicates)
             models.UniqueConstraint(
                 fields=["school"],
-                condition=models.Q(
-                    status__in=[
-                        JobStatus.PENDING,
-                        JobStatus.VALIDATING,
-                        JobStatus.DB_CREATION,
-                        JobStatus.ENV_SETUP,
-                        JobStatus.WEBSERVER_CONFIG,
-                        JobStatus.MIGRATION,
-                        JobStatus.ACCOUNT_CREATION,
-                        JobStatus.SERVICE_STARTUP,
-                        JobStatus.HEALTH_CHECK,
-                    ]
-                ),
+                condition=models.Q(status__in=[
+                    JobStatus.PENDING, JobStatus.CLAIMED, JobStatus.VALIDATING,
+                    JobStatus.DB_CREATION, JobStatus.ENV_SETUP,
+                    JobStatus.WEBSERVER_CONFIG, JobStatus.MIGRATION,
+                    JobStatus.ACCOUNT_CREATION, JobStatus.SERVICE_STARTUP,
+                    JobStatus.HEALTH_CHECK,
+                ]),
                 name="one_active_job_per_school",
             ),
         ]
 
-    # --- Credentials (Problem 3) ---
+    # --- Credentials ---
 
     @property
     def admin_password(self) -> str:
@@ -143,7 +130,7 @@ class ProvisioningJob(models.Model):
         self.admin_password_enc = ""
         self.save(update_fields=["admin_full_name", "admin_email", "admin_password_enc"])
 
-    # --- State helpers (Problem 2) ---
+    # --- State helpers ---
 
     def is_terminal(self) -> bool:
         return self.status in TERMINAL_STATES
@@ -151,28 +138,29 @@ class ProvisioningJob(models.Model):
     def can_retry(self) -> bool:
         return self.status in RETRYABLE_STATES and self.retry_count < self.max_retries
 
-    def transition_to(self, new_status: str) -> None:
+    def transition_to(self, new_status: str, *, worker_id: str | None = None) -> None:
+        """
+        Transition, optionally verifying that `worker_id` still owns the job.
+        Raises ValueError on illegal transition or lost ownership.
+        """
         if new_status == self.status:
             return
+
         allowed = ALLOWED_TRANSITIONS.get(self.status, set())
         if new_status not in allowed:
             raise ValueError(
-                f"Illegal transition {self.status} -> {new_status}"
+                f"Illegal transition {self.status} -> {new_status} (job {self.pk})"
+            )
+
+        qs = ProvisioningJob.objects.filter(pk=self.pk, status=self.status)
+        if worker_id is not None:
+            qs = qs.filter(worker_id=worker_id)
+        updated = qs.update(status=new_status, updated_at=timezone.now())
+        if updated != 1:
+            raise RuntimeError(
+                f"Lost ownership of job {self.pk} during transition to {new_status}"
             )
         self.status = new_status
-        self.save(update_fields=["status", "updated_at"])
-
-    def heartbeat(self, worker_id: str) -> None:
-        """Renew the lease."""
-        self.worker_id = worker_id
-        self.heartbeat_at = timezone.now()
-        self.save(update_fields=["worker_id", "heartbeat_at", "updated_at"])
-
-    def release(self) -> None:
-        self.worker_id = ""
-        self.claimed_at = None
-        self.heartbeat_at = None
-        self.save(update_fields=["worker_id", "claimed_at", "heartbeat_at", "updated_at"])
 
 
 class ProvisioningStep(models.Model):
@@ -189,6 +177,4 @@ class ProvisioningStep(models.Model):
 
     class Meta:
         ordering = ["started_at"]
-        indexes = [
-            models.Index(fields=["job", "name", "status"]),
-        ]
+        indexes = [models.Index(fields=["job", "name", "status"])]

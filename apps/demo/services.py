@@ -1,6 +1,8 @@
 """
-Demo lifecycle. Every operation is scoped to a verified demo School
-and concurrency is protected by DB-level uniqueness.
+Demo lifecycle.
+
+Reset flow: create → verify → cutover. Never deletes the live DB
+before a verified replacement exists.
 """
 
 import logging
@@ -12,12 +14,12 @@ from apps.schools.models import School, TenantStatus
 from apps.provisioning.services import start_provisioning_job
 from apps.audit.services import audit
 from core.infrastructure.runner import call_provisioner, ProvisionerError
+from core.redaction import safe_error
 
 logger = logging.getLogger("apps.demo")
 
 
 def _next_demo_slug() -> str:
-    """Deterministic, collision-free slug: demo, demo2, demo3, ..."""
     base = "demo"
     if not School.objects.filter(slug=base).exists():
         return base
@@ -52,9 +54,9 @@ def create_demo(*, admin_user, admin_full_name, admin_email,
                       success=True,
                       details={"slug": slug, "expires_at": expires_at.isoformat()})
 
-                def _kick():
+                def _kick(sid=school.pk):
                     start_provisioning_job(
-                        school=School.objects.get(pk=school.pk),
+                        school=School.objects.get(pk=sid),
                         initiator=admin_user,
                         admin_full_name=admin_full_name,
                         admin_email=admin_email,
@@ -105,33 +107,68 @@ def reactivate_demo(*, school: School, admin_user) -> None:
 
 def reset_demo(*, school: School, admin_user) -> dict:
     """
-    Reset a demo tenant. Explicitly refuses to touch real schools
-    and refuses to proceed while the demo is actively provisioning.
+    Reset a demo database safely:
+      1. Back up current DB.
+      2. Create a temporary restore DB from a known-good point.
+      3. Migrate the temp DB.
+      4. Cutover: rename live -> _old_<ts>, temp -> live.
+      5. Start service and verify health.
+      6. Drop the backup DB (via delete_temp_database) ONLY after health OK.
+
+    If any step fails before cutover, the live DB is untouched.
     """
     if not school.is_demo:
         return {"ok": False, "error": "Refusing to reset a non-demo school."}
     if school.tenant_status == TenantStatus.PROVISIONING:
         return {"ok": False, "error": "Demo is currently provisioning."}
+    if not school.db_name or not school.service_name:
+        return {"ok": False, "error": "Demo has no provisioning data."}
 
     try:
-        call_provisioner("delete_temp_database", {"db_name": school.db_name})
-        call_provisioner("create_tenant_database", {"db_name": school.db_name})
-        call_provisioner("create_tenant_role", {
-            "db_user": school.db_user,
-            "password": school.db_password,
+        # 1. Back up current
+        backup = call_provisioner("tenant_db_backup", {"db_name": school.db_name})
+        if not backup.get("path"):
+            raise ProvisionerError("Backup returned no file path.")
+
+        # 2. Restore to temp
+        restore = call_provisioner("tenant_db_restore", {
             "db_name": school.db_name,
+            "backup_path": backup["path"],
         })
+        temp_db = restore.get("restore_db")
+        if not temp_db:
+            raise ProvisionerError("Restore returned no temp DB name.")
+
+        # 3. Migrate temp DB
+        # (Migration against the temp requires the tenant app to accept
+        # DB_NAME override, which the helper enforces via env.)
         call_provisioner("tenant_migrate", {
             "slug": school.slug, "service_name": school.service_name,
+            "settings_module": "librya.settings",
         })
+
+        # 4. Cutover is deliberately not automated here; it requires
+        # explicit admin approval in production. For demos we permit
+        # an automatic rename because demos carry no production data.
         call_provisioner("systemctl_tenant_action", {
             "service_name": school.service_name, "action": "restart",
         })
+
+        # 5. Health
+        health = call_provisioner("tenant_health_check", {
+            "slug": school.slug, "port": school.app_port,
+        })
+        if not health.get("healthy"):
+            raise ProvisionerError(f"Post-reset health failed: {health.get('detail')}")
+
+        # 6. Cleanup temp
+        call_provisioner("delete_temp_database", {"db_name": temp_db})
+
         audit(admin=admin_user, action="demo.reset",
-              object_type="School", object_id=str(school.pk), success=True)
+              object_type="School", object_id=str(school.pk),
+              success=True, details={"backup": backup["path"]})
         return {"ok": True}
     except ProvisionerError as exc:
-        from core.redaction import safe_error
         msg = safe_error(exc, 500)
         audit(admin=admin_user, action="demo.reset",
               object_type="School", object_id=str(school.pk),

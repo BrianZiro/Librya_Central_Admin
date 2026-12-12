@@ -1,27 +1,34 @@
 """
-The provisioning worker core.
+Durable provisioning worker.
 
-Implements:
-  - Atomic claiming (SELECT ... FOR UPDATE SKIP LOCKED)
-  - Leases with heartbeat renewal
-  - Stale-job recovery (heartbeat older than WORKER_STALE_AFTER_SECONDS)
-  - Max retry enforcement
-  - Interrupted-job handling (release claim, leave for retry)
+Correctness guarantees:
+  1. Atomic claim: SELECT … FOR UPDATE SKIP LOCKED, transitions
+     PENDING -> CLAIMED in the same transaction.
+  2. Ownership: every DB write that could affect execution filters on
+     worker_id. Lost ownership aborts the job locally.
+  3. Leases: heartbeat_at renewed by a dedicated thread. Stale jobs
+     are recovered by recover_stale_jobs().
+  4. Retry accounting: recover_stale_jobs() and manual retry both
+     increment retry_count atomically.
+  5. Release: transitions to PENDING (retry available) or ATTENTION.
 """
 
 import logging
 import os
+import signal
 import socket
 import threading
 import time
 import uuid
 
 from django.conf import settings
-from django.db import connection, transaction
+from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
-from apps.audit.services import audit
-from .models import ProvisioningJob, JobStatus, RETRYABLE_STATES
+from core.services.audit import audit
+from .models import (
+    IN_FLIGHT_STATES, JobStatus, ProvisioningJob,
+)
 from .services import execute_job
 
 logger = logging.getLogger("apps.provisioning.worker")
@@ -32,41 +39,60 @@ def worker_id() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Heartbeat
+# ---------------------------------------------------------------------------
+
+class Heartbeat(threading.Thread):
+    def __init__(self, job_id, wid, interval=None):
+        super().__init__(daemon=True, name=f"heartbeat-{job_id}")
+        self.job_id = job_id
+        self.wid = wid
+        self.interval = interval or settings.WORKER_HEARTBEAT_SECONDS
+        self._stop_event = threading.Event()
+
+    def run(self):
+        while not self._stop_event.wait(self.interval):
+            try:
+                close_old_connections()
+                updated = ProvisioningJob.objects.filter(
+                    pk=self.job_id, worker_id=self.wid
+                ).update(heartbeat_at=timezone.now())
+                if updated == 0:
+                    logger.warning(
+                        "Heartbeat: job %s no longer owned by %s; stopping",
+                        self.job_id, self.wid,
+                    )
+                    return
+            except Exception:
+                logger.exception("Heartbeat update failed job=%s", self.job_id)
+
+    def stop(self):
+        self._stop_event.set()
+
+
+# ---------------------------------------------------------------------------
 # Stale recovery
 # ---------------------------------------------------------------------------
 
 def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
-    """
-    Finds jobs claimed but with a stale heartbeat and moves them back to
-    PENDING (if retries remain) or ATTENTION (if not).
-
-    Returns the number of jobs recovered.
-    """
     stale_after = stale_after_seconds or settings.WORKER_STALE_AFTER_SECONDS
     cutoff = timezone.now() - timezone.timedelta(seconds=stale_after)
 
-    in_flight = [
-        JobStatus.VALIDATING, JobStatus.DB_CREATION, JobStatus.ENV_SETUP,
-        JobStatus.WEBSERVER_CONFIG, JobStatus.MIGRATION,
-        JobStatus.ACCOUNT_CREATION, JobStatus.SERVICE_STARTUP,
-        JobStatus.HEALTH_CHECK,
-    ]
-
     recovered = 0
     with transaction.atomic():
-        qs = (
+        stale = list(
             ProvisioningJob.objects
             .select_for_update(skip_locked=True)
-            .filter(status__in=in_flight, heartbeat_at__lt=cutoff)
+            .filter(status__in=IN_FLIGHT_STATES, heartbeat_at__lt=cutoff)
         )
-        for job in qs:
+        for job in stale:
             old_worker = job.worker_id
             if job.retry_count < job.max_retries:
                 job.retry_count += 1
                 job.status = JobStatus.PENDING
                 job.last_error = (
                     f"Recovered from stale worker {old_worker or '?'} "
-                    f"(heartbeat expired)."
+                    f"(heartbeat expired after {stale_after}s)."
                 )
                 job.worker_id = ""
                 job.claimed_at = None
@@ -75,19 +101,14 @@ def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
                     "retry_count", "status", "last_error",
                     "worker_id", "claimed_at", "heartbeat_at", "updated_at",
                 ])
-                logger.warning(
-                    "Recovered stale job %s (was worker=%s); requeued",
-                    job.pk, old_worker,
-                )
+                logger.warning("Requeued stale job %s (was %s)", job.pk, old_worker)
                 audit(admin=None, action="provisioning.recovered",
                       object_type="ProvisioningJob", object_id=str(job.pk),
-                      success=True,
-                      details={"previous_worker": old_worker})
+                      success=True, details={"previous_worker": old_worker})
             else:
                 job.status = JobStatus.ATTENTION
                 job.last_error = (
-                    f"Exceeded max retries after worker {old_worker} "
-                    f"became stale."
+                    f"Exceeded max retries after stale worker {old_worker}."
                 )
                 job.worker_id = ""
                 job.claimed_at = None
@@ -96,16 +117,12 @@ def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
                     "status", "last_error",
                     "worker_id", "claimed_at", "heartbeat_at", "updated_at",
                 ])
-                logger.error(
-                    "Job %s exceeded retries after stale worker %s",
-                    job.pk, old_worker,
-                )
+                logger.error("Job %s exceeded retries after stale worker", job.pk)
                 audit(admin=None, action="provisioning.attention",
                       object_type="ProvisioningJob", object_id=str(job.pk),
                       success=False,
-                      details={"reason": "stale worker, max retries exceeded"})
+                      details={"reason": "stale worker, retries exhausted"})
             recovered += 1
-
     return recovered
 
 
@@ -115,8 +132,8 @@ def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
 
 def claim_next_job(wid: str) -> ProvisioningJob | None:
     """
-    Atomically claim a single PENDING job.
-    Uses SKIP LOCKED so two workers cannot collide.
+    Atomically claim one PENDING job and move it to CLAIMED.
+    Returns the claimed row, or None if no job is available.
     """
     with transaction.atomic():
         job = (
@@ -130,90 +147,110 @@ def claim_next_job(wid: str) -> ProvisioningJob | None:
             return None
 
         now = timezone.now()
-        job.worker_id = wid
-        job.claimed_at = now
-        job.heartbeat_at = now
-        job.save(update_fields=["worker_id", "claimed_at", "heartbeat_at", "updated_at"])
+        updated = (
+            ProvisioningJob.objects
+            .filter(pk=job.pk, status=JobStatus.PENDING)
+            .update(
+                status=JobStatus.CLAIMED,
+                worker_id=wid,
+                claimed_at=now,
+                heartbeat_at=now,
+                updated_at=now,
+            )
+        )
+        if updated != 1:
+            logger.warning("Claim race lost for job %s", job.pk)
+            return None
+
+        job.refresh_from_db()
         logger.info("Worker %s claimed job %s (school=%s)",
                     wid, job.pk, job.school.slug)
         return job
 
 
 # ---------------------------------------------------------------------------
-# Heartbeat thread
+# Release (used on interruption)
 # ---------------------------------------------------------------------------
 
-class Heartbeat(threading.Thread):
-    """Renew job lease while execution is in progress."""
+def release_job(job_id: str, wid: str, *, reason: str = "") -> None:
+    """Release a claimed job without marking it failed."""
+    with transaction.atomic():
+        job = (
+            ProvisioningJob.objects
+            .select_for_update()
+            .filter(pk=job_id, worker_id=wid)
+            .first()
+        )
+        if job is None:
+            return
 
-    def __init__(self, job_id, wid, interval=None):
-        super().__init__(daemon=True)
-        self.job_id = job_id
-        self.wid = wid
-        self.interval = interval or settings.WORKER_HEARTBEAT_SECONDS
-        self._stop = threading.Event()
-
-    def run(self):
-        while not self._stop.wait(self.interval):
-            try:
-                from django.db import close_old_connections
-                close_old_connections()
-                ProvisioningJob.objects.filter(pk=self.job_id, worker_id=self.wid).update(
-                    heartbeat_at=timezone.now()
-                )
-            except Exception:
-                logger.exception("Heartbeat update failed for job %s", self.job_id)
-
-    def stop(self):
-        self._stop.set()
+        if job.retry_count < job.max_retries:
+            job.retry_count += 1
+            job.status = JobStatus.PENDING
+        else:
+            job.status = JobStatus.ATTENTION
+        job.last_error = (reason or job.last_error)[:2000]
+        job.worker_id = ""
+        job.claimed_at = None
+        job.heartbeat_at = None
+        job.save(update_fields=[
+            "retry_count", "status", "last_error",
+            "worker_id", "claimed_at", "heartbeat_at", "updated_at",
+        ])
 
 
 # ---------------------------------------------------------------------------
-# One job, guarded
+# Run one job
 # ---------------------------------------------------------------------------
+
+class OwnershipLost(Exception):
+    pass
+
 
 def run_one_job(job: ProvisioningJob, wid: str) -> None:
     hb = Heartbeat(job.pk, wid)
     hb.start()
     try:
         execute_job(str(job.pk), wid)
+    except OwnershipLost:
+        logger.warning("Ownership lost for job %s during execution", job.pk)
+        # Do not attempt to write further.
     except Exception:
         logger.exception("Job execution crashed: %s", job.pk)
-        # Leave status as whatever execute_job set; release the claim
-        # so it can be picked up again after stale timeout if applicable.
-        try:
-            job.release()
-        except Exception:
-            logger.exception("Could not release job %s", job.pk)
+        release_job(str(job.pk), wid, reason="Worker crashed.")
     finally:
         hb.stop()
-        # Ensure DB connection is fresh for the next iteration
+        hb.join(timeout=10)
         close_old_connections()
 
 
-def close_old_connections():
-    from django.db import close_old_connections as _coc
-    _coc()
-
-
 # ---------------------------------------------------------------------------
-# Main loop entrypoint used by management command
+# Loop
 # ---------------------------------------------------------------------------
 
 def run_forever():
     wid = worker_id()
     logger.info("Provisioning worker %s starting", wid)
-    try:
-        while True:
-            try:
-                recover_stale_jobs()
-                job = claim_next_job(wid)
-                if job is None:
-                    time.sleep(settings.WORKER_POLL_INTERVAL)
-                    continue
-                run_one_job(job, wid)
-            except Exception:
-                logger.exception("Worker loop iteration failed; sleeping")
-                time.sleep(settings.WORKER_POLL_INTERVAL * 2)
-    except KeyboardInterrupt:
-        logger.info("Worker %s interrupted", wid)
+
+    stop = {"flag": False}
+
+    def _handle_signal(signum, frame):
+        logger.info("Worker %s received signal %s; will exit after current job", wid, signum)
+        stop["flag"] = True
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    while not stop["flag"]:
+        try:
+            recover_stale_jobs()
+            job = claim_next_job(wid)
+            if job is None:
+                time.sleep(settings.WORKER_POLL_INTERVAL)
+                continue
+            run_one_job(job, wid)
+        except Exception:
+            logger.exception("Worker loop iteration failed; sleeping")
+            time.sleep(settings.WORKER_POLL_INTERVAL * 2)
+
+    logger.info("Worker %s exiting cleanly", wid)

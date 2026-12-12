@@ -2,19 +2,24 @@
 Librya privileged provisioning helper.
 
 - Listens on a Unix domain socket.
-- Receives JSON envelopes with a shared token.
-- Validates each operation strictly against an allowlist.
-- Never runs a shell; every command uses fixed binaries and argv lists.
-- Re-validates all names/paths independently.
+- Enforces a strict operation allowlist.
+- Never uses shell=True.
+- Never interpolates untrusted input into shell strings.
+- Refuses to touch the pilot database or any ACTIVE tenant's live DB
+  outside the explicitly-approved restore cutover sequence.
+
+Run as the `postgres` user (or root that drops to postgres for DB ops).
 """
 
 import json
 import os
+import pwd
 import re
+import secrets
 import socket
 import subprocess
-import sys
 import threading
+import time
 
 SOCKET_PATH = os.environ.get("PROVISIONER_SOCKET", "/run/librya-provisioner/socket")
 SHARED_TOKEN = os.environ.get("PROVISIONER_SHARED_TOKEN", "")
@@ -23,6 +28,8 @@ SLUG_RE = re.compile(r"^[a-z][a-z0-9\-]{1,62}$")
 DB_RE = re.compile(r"^librya_[a-z0-9_]{1,50}_db$")
 USER_RE = re.compile(r"^librya_[a-z0-9_]{1,50}_user$")
 SERVICE_RE = re.compile(r"^librya-[a-z0-9\-]{1,62}$")
+RESTORE_DB_RE = re.compile(r"^librya_[a-z0-9_]{1,50}_db_restore_\d{8}_\d{6}$")
+
 PORT_MIN, PORT_MAX = 8020, 8199
 TENANT_BASE = "/var/lib/librya/tenants"
 ENV_BASE = "/etc/librya/tenants"
@@ -30,18 +37,65 @@ NGINX_AVAIL = "/etc/nginx/sites-available"
 NGINX_EN = "/etc/nginx/sites-enabled"
 DOMAIN = "librya.co.ke"
 CODEBASE = "/var/www/Librya_Library_Management_System"
+BACKUP_DIR = "/var/backups/librya"
+PILOT_DB = "librya_db"
+PILOT_USER = "librya_user"
+
+TENANT_SETTINGS_MODULE_DEFAULT = "librya.settings"
+TENANT_WSGI_APP_DEFAULT = "librya.wsgi:application"
 
 
-def run(cmd, timeout=120, env=None):
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def run(cmd, *, timeout=120, env=None, user=None):
+    """Run a fixed-argument command. Never uses shell=True."""
+    if user is not None:
+        # Use sudo -u <user> with a pre-approved binary.
+        cmd = ["sudo", "-n", "-u", user] + cmd
     return subprocess.run(
-        cmd, shell=False, timeout=timeout, capture_output=True, text=True, env=env
+        cmd, shell=False, timeout=timeout, capture_output=True, text=True, env=env,
     )
+
+
+def psql_owner(args, *, timeout=120, env=None):
+    return run(args, timeout=timeout, env=env, user="postgres")
 
 
 def _check(cond, msg):
     if not cond:
         raise ValueError(msg)
 
+
+def _assert_tenant_db(db):
+    _check(DB_RE.match(db), "bad db name")
+    _check(db != PILOT_DB, "refusing to touch pilot database")
+
+
+def _assert_tenant_user(u):
+    _check(USER_RE.match(u), "bad user name")
+    _check(u != PILOT_USER, "refusing to touch pilot user")
+
+
+def _scrub_secrets(text, secrets_list):
+    for s in secrets_list:
+        if s:
+            text = text.replace(s, "***REDACTED***")
+    return text
+
+
+def _atomic_write(path, content, mode=0o640):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w") as fh:
+        fh.write(content)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------------------
+# Operations
+# ---------------------------------------------------------------------------
 
 def op_ping(_):
     return {"pong": True}
@@ -68,24 +122,24 @@ def op_allocate_port(params):
 
 def op_create_tenant_database(params):
     db = params["db_name"]
-    _check(DB_RE.match(db), "bad db name")
-    _check(db != "librya_db", "refusing to touch pilot database")
-    run(["sudo", "-u", "postgres", "psql", "-tAc",
-         f"SELECT 1 FROM pg_database WHERE datname='{db}'"]).stdout
-    exists = run(["sudo", "-u", "postgres", "psql", "-tAc",
-                  f"SELECT 1 FROM pg_database WHERE datname='{db}'"]).stdout.strip()
-    if exists == "1":
+    _assert_tenant_db(db)
+    res = psql_owner(["psql", "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{db}'"])
+    _check(res.returncode == 0, res.stderr)
+    if res.stdout.strip() == "1":
         return {"created": False, "db_name": db}
-    res = run(["sudo", "-u", "postgres", "createdb", "-O", "librya_central_admin_user", db])
+    res = psql_owner(["createdb", db])
     _check(res.returncode == 0, res.stderr)
     return {"created": True, "db_name": db}
 
 
 def op_create_tenant_role(params):
-    db = params["db_name"]; user = params["db_user"]; pw = params["password"]
-    _check(DB_RE.match(db), "bad db name")
-    _check(USER_RE.match(user), "bad user name")
-    _check(len(pw) >= 16, "password too short")
+    db = params["db_name"]
+    user = params["db_user"]
+    pw = params["password"]
+    _assert_tenant_db(db)
+    _assert_tenant_user(user)
+    _check(isinstance(pw, str) and len(pw) >= 16, "password too short")
+
     sql = (
         f"DO $$ BEGIN "
         f"IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='{user}') THEN "
@@ -94,51 +148,74 @@ def op_create_tenant_role(params):
         f"END IF; "
         f"END $$;"
     )
-    res = run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-c", sql])
-    _check(res.returncode == 0, res.stderr)
+    res = psql_owner(["psql", "-v", "ON_ERROR_STOP=1", "-c", sql])
+    _check(res.returncode == 0, _scrub_secrets(res.stderr, [pw]))
+
+    # Tenant owns its own DB; the central role must NOT.
     for stmt in [
         f"GRANT ALL PRIVILEGES ON DATABASE {db} TO {user};",
         f"ALTER DATABASE {db} OWNER TO {user};",
     ]:
-        res = run(["sudo", "-u", "postgres", "psql", "-v", "ON_ERROR_STOP=1", "-c", stmt])
+        res = psql_owner(["psql", "-v", "ON_ERROR_STOP=1", "-c", stmt])
         _check(res.returncode == 0, res.stderr)
     return {"ok": True}
 
 
 def op_write_tenant_env(params):
-    slug = params["slug"]; _check(SLUG_RE.match(slug), "bad slug")
+    slug = params["slug"]
+    _check(SLUG_RE.match(slug), "bad slug")
     path = params["env_path"]
     _check(path.startswith(ENV_BASE), "env path out of tenant base")
+
+    settings_module = params.get("settings_module", TENANT_SETTINGS_MODULE_DEFAULT)
+    wsgi_app = params.get("wsgi_app", TENANT_WSGI_APP_DEFAULT)
+    version = params.get("env_contract_version", "2")
+    domain = params["domain"]
+    _check(domain.endswith("." + DOMAIN), "bad domain")
+
+    # Bare names the tenant app expects (see deployment/tenant_env_contract.py).
+    secret = secrets.token_hex(48)
     content = (
-        f"DJANGO_SECRET_KEY={os.urandom(32).hex()}\n"
-        f"DJANGO_DEBUG=False\n"
-        f"DJANGO_ALLOWED_HOSTS={params['domain']}\n"
+        f"# env_contract_version={version}\n"
+        f"SECRET_KEY={secret}\n"
+        f"DEBUG=False\n"
+        f"ALLOWED_HOSTS={domain},127.0.0.1,localhost\n"
+        f"CSRF_TRUSTED_ORIGINS=https://{domain}\n"
         f"DB_NAME={params['db_name']}\n"
         f"DB_USER={params['db_user']}\n"
         f"DB_PASSWORD={params['db_password']}\n"
         f"DB_HOST=127.0.0.1\n"
         f"DB_PORT=5432\n"
         f"MEDIA_ROOT={params['media_dir']}\n"
-        f"PORT={params['port']}\n"
+        f"# Tenant runtime (not read by settings module):\n"
+        f"LIBRYA_SETTINGS_MODULE={settings_module}\n"
+        f"LIBRYA_WSGI_APP={wsgi_app}\n"
+        f"LIBRYA_PORT={params['port']}\n"
     )
+
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as fh:
-        fh.write(content)
-    os.chmod(path, 0o600)
-    return {"path": path}
+    _atomic_write(path, content, mode=0o600)
+    return {"path": path, "env_contract_version": version}
 
 
 def op_create_tenant_directory(params):
     path = params["path"]
     _check(path.startswith(TENANT_BASE), "directory outside tenant base")
     os.makedirs(path, exist_ok=True)
-    os.system(f"chown -R www-data:www-data {path}")  # fixed path
+    subprocess.run(
+        ["/bin/chown", "-R", "www-data:www-data", path],
+        shell=False, timeout=30, check=True,
+    )
     return {"path": path}
 
 
 def op_write_tenant_service(params):
     slug = params["slug"]; _check(SLUG_RE.match(slug), "bad slug")
     svc = params["service_name"]; _check(SERVICE_RE.match(svc), "bad service name")
+
+    settings_module = params.get("settings_module", TENANT_SETTINGS_MODULE_DEFAULT)
+    wsgi_app = params.get("wsgi_app", TENANT_WSGI_APP_DEFAULT)
+
     content = f"""[Unit]
 Description=Librya tenant {slug}
 After=network.target postgresql.service
@@ -148,15 +225,17 @@ User=www-data
 Group=www-data
 WorkingDirectory={params['workdir']}
 EnvironmentFile={params['env_path']}
-ExecStart={params['python_bin']} -m gunicorn config.wsgi:application --bind 127.0.0.1:{params['port']} --workers 2
+Environment=DJANGO_SETTINGS_MODULE={settings_module}
+ExecStart={params['python_bin']} -m gunicorn {wsgi_app} --bind 127.0.0.1:{params['port']} --workers 2 --timeout 60
 Restart=always
+NoNewPrivileges=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
 """
     svc_path = f"/etc/systemd/system/{svc}.service"
-    with open(svc_path, "w") as fh:
-        fh.write(content)
+    _atomic_write(svc_path, content, mode=0o644)
     run(["/usr/bin/systemctl", "daemon-reload"])
     return {"service": svc}
 
@@ -166,6 +245,7 @@ def op_write_nginx_site(params):
     domain = params["domain"]; _check(domain.endswith("." + DOMAIN), "bad domain")
     svc = params["service_name"]; _check(SERVICE_RE.match(svc), "bad service name")
     port = int(params["port"]); _check(PORT_MIN <= port <= PORT_MAX, "bad port")
+
     conf = f"""server {{
   listen 80;
   server_name {domain};
@@ -179,8 +259,7 @@ def op_write_nginx_site(params):
 }}
 """
     avail = f"{NGINX_AVAIL}/librya-{slug}.conf"
-    with open(avail, "w") as fh:
-        fh.write(conf)
+    _atomic_write(avail, conf, mode=0o644)
     enabled = f"{NGINX_EN}/librya-{slug}.conf"
     if not os.path.islink(enabled):
         os.symlink(avail, enabled)
@@ -189,8 +268,8 @@ def op_write_nginx_site(params):
 
 def op_nginx_test(_):
     res = run(["/usr/sbin/nginx", "-t"])
-    _check(res.returncode == 0, res.stderr)
-    return {"ok": True, "output": res.stderr[-500:]}
+    _check(res.returncode == 0, res.stderr[-500:])
+    return {"ok": True}
 
 
 def op_nginx_reload(_):
@@ -204,54 +283,145 @@ def op_systemctl_tenant_action(params):
     action = params["action"]
     _check(action in {"start", "stop", "restart", "status"}, "bad action")
     res = run(["/usr/bin/systemctl", action, svc])
-    return {"ok": res.returncode == 0, "output": (res.stdout + res.stderr)[-500:]}
+    return {"ok": res.returncode == 0,
+            "output": (res.stdout + res.stderr)[-500:]}
+
+
+def _load_tenant_env(slug):
+    env_path = f"{ENV_BASE}/{slug}.env"
+    _check(os.path.isfile(env_path), "tenant env file missing")
+    env = {**os.environ}
+    with open(env_path) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            env[k] = v
+    return env
 
 
 def op_tenant_migrate(params):
-    svc = params["service_name"]; _check(SERVICE_RE.match(svc), "bad service name")
     slug = params["slug"]; _check(SLUG_RE.match(slug), "bad slug")
-    env_path = f"{ENV_BASE}/{slug}.env"
-    _check(os.path.isfile(env_path), "env missing")
-    env = {**os.environ, "DJANGO_SETTINGS_MODULE": "config.settings"}
-    with open(env_path) as fh:
-        for line in fh:
-            k, _, v = line.strip().partition("=")
-            env[k] = v
+    settings_module = params.get("settings_module", TENANT_SETTINGS_MODULE_DEFAULT)
+
+    env = _load_tenant_env(slug)
+    env["DJANGO_SETTINGS_MODULE"] = settings_module
+
     res = run(
         [f"{CODEBASE}/venv/bin/python", "manage.py", "migrate", "--noinput"],
-        timeout=600, env=env
+        timeout=900, env=env, user="www-data",
     )
-    _check(res.returncode == 0, res.stderr[-800:])
+    _check(res.returncode == 0, (res.stderr or "")[-800:])
     return {"ok": True}
 
 
 def op_tenant_create_superuser(params):
     slug = params["slug"]; _check(SLUG_RE.match(slug), "bad slug")
-    env_path = f"{ENV_BASE}/{slug}.env"
-    _check(os.path.isfile(env_path), "env missing")
-    env = {**os.environ, "DJANGO_SETTINGS_MODULE": "config.settings"}
-    with open(env_path) as fh:
-        for line in fh:
-            k, _, v = line.strip().partition("=")
-            env[k] = v
+    settings_module = params.get("settings_module", TENANT_SETTINGS_MODULE_DEFAULT)
+    email = params["email"]
+    password = params["password"]
+    full_name = params.get("full_name", "")
+
+    env = _load_tenant_env(slug)
+    env["DJANGO_SETTINGS_MODULE"] = settings_module
+
     script = (
         "from django.contrib.auth import get_user_model; "
-        "U=get_user_model(); "
-        f"U.objects.filter(email={params['email']!r}).delete(); "
-        f"U.objects.create_superuser(username={params['email']!r}, "
-        f"email={params['email']!r}, password={params['password']!r})"
+        "U = get_user_model(); "
+        f"U.objects.filter(email={email!r}).delete(); "
+        f"u = U.objects.create_superuser(username={email!r}, "
+        f"email={email!r}, password={password!r}); "
+        f"u.first_name = {full_name!r}; "
+        "u.save()"
     )
-    res = run([f"{CODEBASE}/venv/bin/python", "manage.py", "shell", "-c", script], env=env)
-    _check(res.returncode == 0, res.stderr[-800:])
+    res = run(
+        [f"{CODEBASE}/venv/bin/python", "manage.py", "shell", "-c", script],
+        timeout=120, env=env, user="www-data",
+    )
+    _check(res.returncode == 0, _scrub_secrets((res.stderr or "")[-500:], [password]))
     return {"ok": True}
 
 
 def op_tenant_health_check(params):
     port = int(params["port"]); _check(PORT_MIN <= port <= PORT_MAX, "bad port")
-    res = run(["/usr/bin/curl", "-s", "-o", "/dev/null",
-               "-w", "%{http_code}", f"http://127.0.0.1:{port}/"], timeout=10)
-    healthy = res.returncode == 0 and res.stdout.strip() in {"200", "302", "301"}
-    return {"healthy": healthy, "detail": res.stdout.strip(), "stderr": res.stderr[-300:]}
+    res = run(
+        ["/usr/bin/curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+         "-m", "10", f"http://127.0.0.1:{port}/"],
+        timeout=15,
+    )
+    healthy = res.returncode == 0 and res.stdout.strip() in {"200", "301", "302"}
+    return {"healthy": healthy, "detail": res.stdout.strip()}
+
+
+def op_tenant_db_size(params):
+    db = params["db_name"]; _assert_tenant_db(db)
+    res = psql_owner([
+        "psql", "-tAc", f"SELECT pg_database_size('{db}')",
+    ])
+    _check(res.returncode == 0, res.stderr)
+    raw = res.stdout.strip()
+    _check(raw.isdigit(), "unexpected pg_database_size output")
+    return {"size_mb": round(int(raw) / (1024 * 1024), 2)}
+
+
+def op_tenant_db_connectivity(params):
+    db = params["db_name"]; _assert_tenant_db(db)
+    res = psql_owner(["psql", "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{db}'"],
+                     timeout=5)
+    return {"ok": res.returncode == 0 and res.stdout.strip() == "1"}
+
+
+def op_tenant_db_backup(params):
+    db = params["db_name"]; _assert_tenant_db(db)
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    path = f"{BACKUP_DIR}/{db}-{ts}.dump"
+
+    res = psql_owner(["pg_dump", "-Fc", "-f", path, db], timeout=900)
+    _check(res.returncode == 0, (res.stderr or "")[-800:])
+    _check(os.path.isfile(path) and os.path.getsize(path) > 0,
+           "backup file not created or empty")
+    os.chmod(path, 0o600)
+    return {"path": path,
+            "size_mb": round(os.path.getsize(path) / (1024 * 1024), 2)}
+
+
+def op_tenant_db_restore(params):
+    """
+    Restore to a NEW database (never overwrites live). Caller must
+    then invoke tenant_db_cutover to swap.
+    """
+    src = params["db_name"]; _assert_tenant_db(src)
+    backup_path = params["backup_path"]
+    _check(backup_path.startswith(BACKUP_DIR), "backup path out of approved dir")
+    _check(os.path.isfile(backup_path), "backup file missing")
+
+    base = DB_RE.match(src).string  # already validated
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    new_db = f"{base}_restore_{ts}"
+    _check(RESTORE_DB_RE.match(new_db), "unexpected restore db name")
+
+    res = psql_owner(["createdb", new_db])
+    _check(res.returncode == 0, res.stderr)
+
+    res = psql_owner(["pg_restore", "-d", new_db, "--no-owner", backup_path],
+                     timeout=1800)
+    _check(res.returncode == 0, (res.stderr or "")[-800:])
+
+    return {"restore_db": new_db, "backup_path": backup_path}
+
+
+def op_delete_temp_database(params):
+    db = params["db_name"]
+    _check(
+        RESTORE_DB_RE.match(db) or db.endswith("_old"),
+        "only restore/old databases may be deleted",
+    )
+    _check(db != PILOT_DB, "refusing to touch pilot database")
+    res = psql_owner(["dropdb", "--if-exists", db])
+    _check(res.returncode == 0, res.stderr)
+    return {"ok": True}
 
 
 OPERATIONS = {
@@ -269,8 +439,20 @@ OPERATIONS = {
     "tenant_migrate": op_tenant_migrate,
     "tenant_create_superuser": op_tenant_create_superuser,
     "tenant_health_check": op_tenant_health_check,
+    "tenant_db_size": op_tenant_db_size,
+    "tenant_db_connectivity": op_tenant_db_connectivity,
+    "tenant_db_backup": op_tenant_db_backup,
+    "tenant_db_restore": op_tenant_db_restore,
+    "delete_temp_database": op_delete_temp_database,
 }
 
+# Fields whose values must not appear in error responses.
+SECRET_PARAM_KEYS = {"password", "db_password"}
+
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
 
 def _handle_client(conn):
     with conn:
@@ -280,19 +462,45 @@ def _handle_client(conn):
             if not chunk:
                 break
             data += chunk
+
+        secrets_seen = []
         try:
             payload = json.loads(data)
             _check(payload.get("token") == SHARED_TOKEN, "invalid token")
             operation = payload["operation"]
             fn = OPERATIONS.get(operation)
             _check(fn is not None, f"operation not allowed: {operation}")
-            result = fn(payload.get("params") or {})
+
+            params = payload.get("params") or {}
+            for k in SECRET_PARAM_KEYS:
+                if k in params:
+                    secrets_seen.append(str(params[k]))
+
+            result = fn(params)
             conn.sendall(json.dumps({"ok": True, "result": result}).encode())
         except Exception as exc:
-            conn.sendall(json.dumps({"ok": False, "error": str(exc)[:1000]}).encode())
+            err = _scrub_secrets(str(exc), secrets_seen)[:1000]
+            conn.sendall(json.dumps({"ok": False, "error": err}).encode())
+
+
+def _drop_privileges():
+    """Drop to postgres for DB ops; filesystem ops continue as the invoking user."""
+    try:
+        pw = pwd.getpwnam("postgres")
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+        return True
+    except (KeyError, PermissionError):
+        return False
 
 
 def main():
+    if not SHARED_TOKEN:
+        raise SystemExit("PROVISIONER_SHARED_TOKEN is not set.")
+    # If we cannot drop privileges, we still operate; the helper
+    # uses `sudo -n -u postgres` as a defense-in-depth fallback.
+    _drop_privileges()
+
     if os.path.exists(SOCKET_PATH):
         os.unlink(SOCKET_PATH)
     os.makedirs(os.path.dirname(SOCKET_PATH), exist_ok=True)

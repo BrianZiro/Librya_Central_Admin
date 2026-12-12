@@ -10,12 +10,6 @@ logger = logging.getLogger("apps.services")
 ALLOWED_ACTIONS = {"start", "stop", "restart", "status"}
 
 
-def _record_audit(service, action, ok, details, initiated_by):
-    audit(admin=initiated_by, action=f"service.{action}",
-          object_type="TenantService", object_id=str(service.pk),
-          success=ok, details=details)
-
-
 def perform_action(service: TenantService, action: str, initiated_by=None) -> dict:
     if action not in ALLOWED_ACTIONS:
         raise ValueError(f"Illegal service action: {action}")
@@ -31,27 +25,22 @@ def perform_action(service: TenantService, action: str, initiated_by=None) -> di
             TenantService.State.RUNNING if ok else TenantService.State.DEGRADED
         )
         service.save()
-        _record_audit(service, action, ok,
-                      {"output": (result.get("output") or "")[:300]}, initiated_by)
+        audit(admin=initiated_by, action=f"service.{action}",
+              object_type="TenantService", object_id=str(service.pk),
+              success=ok, details={"output": (result.get("output") or "")[:300]})
         return result
     except ProvisionerError as exc:
         msg = safe_error(exc, 500)
         service.last_error = msg
         service.status = TenantService.State.UNREACHABLE
         service.save()
-        _record_audit(service, action, False, {"error": msg}, initiated_by)
-        logger.exception("Service action failed: %s %s",
-                         service.service_name, action)
+        audit(admin=initiated_by, action=f"service.{action}",
+              object_type="TenantService", object_id=str(service.pk),
+              success=False, details={"error": msg})
         return {"ok": False, "error": msg}
 
 
 def check_health(service: TenantService) -> dict:
-    """
-    Distinguishes:
-      - command success (helper reachable)
-      - healthy (HTTP endpoint responds)
-      - unreachable (helper unreachable)
-    """
     try:
         result = call_provisioner("tenant_health_check", {
             "slug": service.school.slug, "port": service.port,
@@ -64,11 +53,8 @@ def check_health(service: TenantService) -> dict:
         )
         service.last_error = "" if healthy else (result.get("detail") or "")[:500]
         service.save()
-        return {
-            "healthy": healthy,
-            "detail": result.get("detail", ""),
-            "checked_at": service.last_health_check.isoformat(),
-        }
+        return {"healthy": healthy, "detail": result.get("detail", ""),
+                "checked_at": service.last_health_check.isoformat()}
     except ProvisionerError as exc:
         msg = safe_error(exc, 500)
         service.last_error = msg
