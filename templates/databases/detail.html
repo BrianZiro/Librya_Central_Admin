@@ -1,25 +1,55 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Database: {{ database.db_name }}</h1>
-<p>School: <a href="{% url 'schools:detail' database.school.pk %}">{{ database.school.name }}</a></p>
-<p>Connection: {{ connection.ok|yesno:"OK,FAILED" }}
-  {% if connection.error %}<br><small>{{ connection.error }}</small>{% endif %}
-</p>
-<a class="btn btn-primary" href="{% url 'databases:backup' database.pk %}">Create Backup</a>
+<div class="panel-header">
+  <h1>Database: {{ database.db_name }}</h1>
+  <div class="btn-group">
+    <form method="post" action="{% url 'databases:refresh_size' database.pk %}">
+      {% csrf_token %}
+      <button class="btn btn-secondary">Refresh size</button>
+    </form>
+    <a class="btn btn-primary" href="{% url 'databases:backup' database.pk %}">
+      Create backup
+    </a>
+  </div>
+</div>
+
+<p>School: <a href="{% url 'schools:detail' database.school.pk %}">
+  {{ database.school.name }}</a></p>
+
+<dl class="detail-grid">
+  <dt>DB user</dt><dd>{{ database.db_user }}</dd>
+  <dt>Size</dt><dd>{{ database.size_mb|default:"—" }} MB</dd>
+  <dt>Last migration</dt><dd>{{ database.last_migration_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+  <dt>Last backup</dt><dd>{{ database.last_backup_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+  <dt>Connectivity</dt>
+  <dd>
+    {% if connection.ok %}OK{% else %}
+      <span class="badge badge-failed">FAILED</span>
+      {% if connection.error %}<small>{{ connection.error }}</small>{% endif %}
+    {% endif %}
+  </dd>
+</dl>
 
 <h2>Backups</h2>
 <table class="table">
-  <thead><tr><th>When</th><th>Status</th><th>Size</th><th>Path</th></tr></thead>
+  <thead>
+    <tr><th>When</th><th>Status</th><th>Size</th><th>Path</th><th></th></tr>
+  </thead>
   <tbody>
     {% for b in backups %}
       <tr>
         <td>{{ b.created_at|date:"Y-m-d H:i" }}</td>
-        <td>{{ b.status }}</td>
+        <td><span class="badge badge-{{ b.status }}">{{ b.status }}</span></td>
         <td>{{ b.size_mb|default:"—" }}</td>
-        <td><code>{{ b.file_path }}</code></td>
+        <td><code>{{ b.file_path|default:"—" }}</code></td>
+        <td>
+          {% if b.status == "completed" %}
+            <a href="{% url 'databases:restore' database.pk b.pk %}">Restore…</a>
+          {% endif %}
+        </td>
       </tr>
     {% empty %}
-      <tr><td colspan="4" class="empty">No backups yet.</td></tr>
+      <tr><td colspan="5" class="empty">No backups yet.</td></tr>
     {% endfor %}
   </tbody>
 </table>

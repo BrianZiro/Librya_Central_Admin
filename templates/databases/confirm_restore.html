@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Restore {{ database.db_name }} from backup?</h1>
+<p><strong>This will restore to a NEW temporary database.</strong>
+   The live database is not modified.</p>
+<ul>
+  <li>Backup: <code>{{ backup.file_path }}</code></li>
+  <li>Size: {{ backup.size_mb|default:"unknown" }} MB</li>
+  <li>Created: {{ backup.created_at|date:"Y-m-d H:i" }}</li>
+</ul>
+<form method="post">
+  {% csrf_token %}
+  <button class="btn btn-danger">Restore to temporary database</button>
+  <a class="btn btn-secondary" href="{% url 'databases:detail' database.pk %}">Cancel</a>
+</form>
+{% endblock %}
