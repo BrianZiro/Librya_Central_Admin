@@ -46,10 +46,32 @@ def require_permission(perm: str):
         def wrapper(request, *args, **kwargs):
             if not request.user.is_authenticated:
                 raise PermissionDenied
-            if not request.user.has_perm(perm):
-                raise PermissionDenied(
-                    f"Missing permission: {perm}"
-                )
+            if not request.user.is_active or not (
+                request.user.is_superuser or request.user.has_perm(perm)
+            ):
+                return HttpResponseForbidden("You do not have access to this Central Admin function.")
+            return view_func(request, *args, **kwargs)
+
+        return wrapper
+
+    return deco
+
+
+def require_any_permission(*permissions):
+    """Require at least one explicit permission; superusers retain override."""
+    def deco(view_func):
+        from functools import wraps
+        from django.contrib.auth.views import redirect_to_login
+
+        @wraps(view_func)
+        def wrapper(request, *args, **kwargs):
+            if not request.user.is_authenticated:
+                return redirect_to_login(request.get_full_path())
+            if not request.user.is_active or not (
+                request.user.is_superuser
+                or any(request.user.has_perm(permission) for permission in permissions)
+            ):
+                return HttpResponseForbidden("You do not have access to this Central Admin function.")
             return view_func(request, *args, **kwargs)
 
         return wrapper

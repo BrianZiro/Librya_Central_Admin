@@ -1,23 +1,23 @@
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from .models import TenantService
 from .services import ALLOWED_ACTIONS, check_health, perform_action
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def service_list(request):
     services = TenantService.objects.select_related("school").order_by("service_name")
     return render(request, "services/list.html", {"services": services})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def service_detail(request, pk):
     svc = get_object_or_404(TenantService.objects.select_related("school"), pk=pk)
     return render(request, "services/detail.html", {"service": svc})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def service_action(request, pk, action):
     if action not in ALLOWED_ACTIONS:
         messages.error(request, "Invalid service action.")
@@ -36,7 +36,7 @@ def service_action(request, pk, action):
     return redirect("services:detail", pk=svc.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def service_health(request, pk):
     svc = get_object_or_404(TenantService, pk=pk)
     result = check_health(svc)

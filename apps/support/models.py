@@ -51,6 +51,9 @@ class SupportCase(models.Model):
     class Meta:
         ordering = ["-updated_at"]
         indexes = [models.Index(fields=["status", "priority", "updated_at"])]
+        permissions = [
+            ("manage_support_cases", "Can manage school support cases"),
+        ]
 
     def __str__(self):
         return self.title

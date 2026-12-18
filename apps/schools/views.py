@@ -4,7 +4,7 @@ from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from core.services.audit import audit
 from .lifecycle import reactivate_school, suspend_school
 from .models import School
@@ -13,7 +13,16 @@ from .forms import SchoolCreateForm, SchoolUpdateForm
 logger = logging.getLogger("apps.schools")
 
 
-@require_superuser
+@require_permission("schools.view_safe_school_information")
+def school_directory(request):
+    schools = School.objects.only(
+        "id", "name", "slug", "subdomain", "email", "phone", "county",
+        "category", "tenant_status", "is_demo", "created_at",
+    ).order_by("name")
+    return render(request, "schools/support_directory.html", {"schools": schools})
+
+
+@require_permission("schools.manage_school_operations")
 def school_list(request):
     qs = School.objects.all().order_by("-created_at")
     q = request.GET.get("q", "").strip()
@@ -40,14 +49,14 @@ def school_list(request):
     })
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_detail(request, pk):
     school = get_object_or_404(School, pk=pk)
     jobs = school.provisioning_jobs.all().order_by("-created_at")[:10]
     return render(request, "schools/detail.html", {"school": school, "jobs": jobs})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_create(request):
     if request.method == "POST":
         form = SchoolCreateForm(request.POST)
@@ -102,7 +111,7 @@ def school_create(request):
     return render(request, "schools/create.html", {"form": form})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_update(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method == "POST":
@@ -119,7 +128,7 @@ def school_update(request, pk):
     return render(request, "schools/edit.html", {"school": school, "form": form})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_suspend(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":
@@ -132,7 +141,7 @@ def school_suspend(request, pk):
     return redirect("schools:detail", pk=school.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_reactivate(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":
@@ -145,7 +154,7 @@ def school_reactivate(request, pk):
     return redirect("schools:detail", pk=school.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def school_archive(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":

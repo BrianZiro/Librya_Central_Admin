@@ -88,6 +88,11 @@ class School(models.Model):
             models.Index(fields=["is_demo"]),
             models.Index(fields=["county"]),
         ]
+        permissions = [
+            ("manage_school_operations", "Can manage tenant operations and infrastructure"),
+            ("view_safe_school_information", "Can view non-sensitive school information"),
+            ("view_operational_reports", "Can view operational reports"),
+        ]
         constraints = [
             models.CheckConstraint(
                 check=models.Q(db_name="") | ~models.Q(db_name="librya_db"),

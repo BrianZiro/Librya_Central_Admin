@@ -20,3 +20,6 @@ class AuditLog(models.Model):
     class Meta:
         ordering = ["-created_at"]
         indexes = [models.Index(fields=["action", "created_at"])]
+        permissions = [
+            ("view_operational_history", "Can view operational audit history"),
+        ]

@@ -14,7 +14,7 @@ from apps.monitoring.models import MonitoringResult
 from apps.provisioning.models import JobStatus, ProvisioningJob
 from apps.schools.models import School, TenantStatus
 from apps.services.models import TenantService
-from core.mixins import require_superuser
+from core.mixins import require_any_permission
 
 
 def _filters(request):
@@ -39,7 +39,9 @@ def _filter_created(qs, field, start, end):
     return qs
 
 
-@require_superuser
+@require_any_permission(
+    "schools.manage_school_operations", "schools.view_operational_reports",
+)
 def reports_index(request):
     start, end, school_id, school_status, backup_status = _filters(request)
     if request.GET.get("export") in {"schools", "backups"}:

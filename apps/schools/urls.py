@@ -3,6 +3,7 @@ from . import views
 
 app_name = "schools"
 urlpatterns = [
+    path("directory/", views.school_directory, name="directory"),
     path("", views.school_list, name="list"),
     path("create/", views.school_create, name="create"),
     path("<uuid:pk>/", views.school_detail, name="detail"),

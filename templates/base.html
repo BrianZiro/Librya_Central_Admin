@@ -15,24 +15,33 @@
       <span class="brand-name">{{ platform_name }}</span>
     </div>
     <nav>
-      <a href="{% url 'dashboard:home' %}">Dashboard</a>
-      <a href="{% url 'schools:list' %}">Schools</a>
-      <a href="{% url 'provisioning:list' %}">Provisioning</a>
-      <a href="{% url 'subscriptions:plans' %}">Subscriptions</a>
-      <a href="{% url 'payments:list' %}">Payments</a>
-      <a href="{% url 'monitoring:index' %}">Monitoring</a>
-      <a href="{% url 'databases:list' %}">Databases</a>
-      <a href="{% url 'services:list' %}">Services</a>
-      <a href="{% url 'reports:index' %}">Reports</a>
-      <a href="{% url 'support:list' %}">Support</a>
-      <a href="{% url 'admin:auth_user_changelist' %}">Administrator accounts</a>
-      <a href="{% url 'audit:list' %}">Audit Logs</a>
-      <a href="{% url 'notifications:list' %}">
-        Notifications
-        {% if unread_notifications %}<span class="pill">{{ unread_notifications }}</span>{% endif %}
-      </a>
-      <a href="{% url 'settings_app:index' %}">Settings</a>
-      <a href="{% url 'demo:index' %}">Demo</a>
+      {% if user.is_superuser or perms.schools.manage_school_operations %}
+        <a href="{% url 'dashboard:home' %}">Dashboard</a>
+        <a href="{% url 'schools:list' %}">Schools</a>
+        <a href="{% url 'provisioning:list' %}">Provisioning</a>
+        <a href="{% url 'monitoring:index' %}">Monitoring</a>
+        <a href="{% url 'databases:list' %}">Databases</a>
+        <a href="{% url 'services:list' %}">Services</a>
+        <a href="{% url 'demo:index' %}">Demo</a>
+        <a href="{% url 'reports:index' %}">Reports</a>
+        <a href="{% url 'audit:list' %}">Audit Logs</a>
+      {% endif %}
+      {% if perms.schools.view_safe_school_information %}<a href="{% url 'schools:directory' %}">School directory</a>{% endif %}
+      {% if perms.support.manage_support_cases %}<a href="{% url 'support:list' %}">Support</a>{% endif %}
+      {% if perms.schools.view_operational_reports and not perms.schools.manage_school_operations %}<a href="{% url 'reports:index' %}">Reports</a>{% endif %}
+      {% if perms.audit.view_operational_history and not perms.schools.manage_school_operations %}<a href="{% url 'audit:list' %}">Audit Logs</a>{% endif %}
+      {% if user.is_superuser %}
+        <a href="{% url 'subscriptions:plans' %}">Subscriptions</a>
+        <a href="{% url 'payments:list' %}">Payments</a>
+        <a href="{% url 'admin:auth_user_changelist' %}">Administrator accounts</a>
+        <a href="{% url 'settings_app:index' %}">Settings</a>
+      {% endif %}
+      {% if user.is_superuser or perms.schools.manage_school_operations or perms.support.manage_support_cases or perms.schools.view_operational_reports or perms.audit.view_operational_history %}
+        <a href="{% url 'notifications:list' %}">
+          Notifications
+          {% if unread_notifications %}<span class="pill">{{ unread_notifications }}</span>{% endif %}
+        </a>
+      {% endif %}
     </nav>
   </aside>
   <div class="main">

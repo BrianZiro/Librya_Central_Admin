@@ -60,7 +60,10 @@ def test_full_flow_failure_on_db(mock_prov, ready_school, superuser):
         return {}
     mock_prov.side_effect = fake
 
-    job = ProvisioningJob.objects.create(school=ready_school, initiator=superuser)
+    job = ProvisioningJob.objects.create(
+        school=ready_school, initiator=superuser,
+        status=JobStatus.CLAIMED, worker_id="worker-A",
+    )
     execute_job(str(job.pk), "worker-A")
     job.refresh_from_db()
     assert job.status == JobStatus.FAILED

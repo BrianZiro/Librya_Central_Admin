@@ -132,7 +132,9 @@ def test_notifications_deduplicate_operational_event(superuser):
 
 
 def test_notifications_queue_and_retry_email_delivery(superuser):
-    PlatformSettings.objects.create(email_notifications_enabled=True)
+    PlatformSettings.objects.update_or_create(
+        pk=1, defaults={"email_notifications_enabled": True},
+    )
     notify_admins(title="Service down", message="Review health", event_key="monitor:one")
     with patch("apps.notifications.services.send_mail", return_value=1) as sender:
         assert send_pending_notifications() == 1
@@ -143,7 +145,9 @@ def test_notifications_queue_and_retry_email_delivery(superuser):
 
 
 def test_notification_email_failure_is_recorded_and_retried(superuser):
-    PlatformSettings.objects.create(email_notifications_enabled=True)
+    PlatformSettings.objects.update_or_create(
+        pk=1, defaults={"email_notifications_enabled": True},
+    )
     notify_admins(title="Provisioning failed", message="Review job", event_key="provision:failed")
     with patch("apps.notifications.services.send_mail", side_effect=RuntimeError("SMTP unavailable")):
         assert send_pending_notifications() == 0

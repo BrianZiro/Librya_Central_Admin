@@ -2,12 +2,12 @@ from django.contrib import messages
 from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from core.services.audit import audit
 from .models import JobStatus, ProvisioningJob
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def job_list(request):
     jobs = ProvisioningJob.objects.select_related("school", "initiator").order_by("-created_at")
     status = request.GET.get("status", "").strip()
@@ -20,13 +20,13 @@ def job_list(request):
     })
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def job_detail(request, pk):
     job = get_object_or_404(ProvisioningJob.objects.select_related("school"), pk=pk)
     return render(request, "provisioning/detail.html", {"job": job})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def job_retry(request, pk):
     job = get_object_or_404(ProvisioningJob, pk=pk)
 

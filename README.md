@@ -6,6 +6,7 @@ Central Admin manages school registration, provisioning jobs, tenant databases a
 
 - [Platform operations and staging readiness](docs/platform-operations.md)
 - [Tenant backup scheduling, verification, recovery and retention](docs/tenant-backups.md)
+- After reviewing/applying the staged schema, synchronize managed role groups with `python manage.py setup_central_roles`.
 
 ## Local checks
 

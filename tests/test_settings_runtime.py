@@ -13,6 +13,12 @@ def settings_data(**overrides):
         "support_phone": "+254700000000",
         "default_demo_duration_days": 14,
         "monitoring_interval_seconds": 60,
+        "default_backup_frequency": "daily",
+        "scheduled_backup_retention_days": 30,
+        "manual_backup_retention_days": 90,
+        "backup_suspended_schools": "on",
+        "email_notifications_enabled": "",
+        "notification_emails": "",
     }
     data.update(overrides)
     return data

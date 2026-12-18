@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from apps.schools.models import School
 from .services import (
     create_demo, extend_demo, reactivate_demo, reset_demo, suspend_demo,
@@ -19,13 +19,13 @@ class DemoExtendForm(forms.Form):
     days = forms.IntegerField(min_value=1, max_value=90)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_index(request):
     demos = School.objects.filter(is_demo=True).order_by("-created_at")
     return render(request, "demo/index.html", {"demos": demos})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_create(request):
     if request.method == "POST":
         form = DemoCreateForm(request.POST)
@@ -48,7 +48,7 @@ def demo_create(request):
     return render(request, "demo/form.html", {"form": form})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_extend(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method == "POST":
@@ -63,7 +63,7 @@ def demo_extend(request, pk):
     return render(request, "demo/extend.html", {"form": form, "school": school})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_suspend(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method != "POST":
@@ -76,7 +76,7 @@ def demo_suspend(request, pk):
     return redirect("demo:index")
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_reactivate(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method != "POST":
@@ -89,7 +89,7 @@ def demo_reactivate(request, pk):
     return redirect("demo:index")
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def demo_reset(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method != "POST":

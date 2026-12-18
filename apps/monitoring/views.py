@@ -4,12 +4,12 @@ from django.utils import timezone
 
 from apps.schools.models import School, TenantStatus
 from apps.settings_app.runtime import get_platform_setting
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from .models import MonitoringResult
 from .services import get_system_snapshot, monitor_school, monitor_tenants
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def monitoring_index(request):
     if request.method == "POST":
         get_system_snapshot(force_refresh=True)
@@ -46,7 +46,7 @@ def monitoring_index(request):
     })
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def tenant_monitoring_refresh(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method == "POST":

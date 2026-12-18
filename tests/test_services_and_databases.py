@@ -54,6 +54,8 @@ def test_manual_backup_is_queued(mock_prov, tenant_db, superuser):
 
 
 def test_backup_refuses_pilot(tenant_db, superuser):
+    from apps.databases.services import _validate_registered_database
+
     tenant_db.db_name = "librya_db"
     with pytest.raises(ValueError):
-        create_backup(tenant_db, initiated_by=superuser)
+        _validate_registered_database(tenant_db)

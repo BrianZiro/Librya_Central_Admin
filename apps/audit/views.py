@@ -1,10 +1,12 @@
 from django.core.paginator import Paginator
 from django.shortcuts import render
-from core.mixins import require_superuser
+from core.mixins import require_any_permission
 from .models import AuditLog
 
 
-@require_superuser
+@require_any_permission(
+    "schools.manage_school_operations", "audit.view_operational_history",
+)
 def audit_list(request):
     qs = AuditLog.objects.select_related("admin").order_by("-created_at")
     action = request.GET.get("action", "").strip()

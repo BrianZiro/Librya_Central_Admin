@@ -8,12 +8,12 @@ from django.utils import timezone
 
 from apps.audit.services import audit
 from apps.schools.models import School
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from .forms import SupportCaseForm, SupportNoteForm, SupportUpdateForm
 from .models import SupportCase
 
 
-@require_superuser
+@require_permission("support.manage_support_cases")
 def case_list(request):
     cases = SupportCase.objects.select_related("school", "assigned_to", "created_by")
     status = request.GET.get("status", "").strip()
@@ -42,7 +42,7 @@ def case_list(request):
     })
 
 
-@require_superuser
+@require_permission("support.manage_support_cases")
 def case_create(request):
     if request.method == "POST":
         form = SupportCaseForm(request.POST)
@@ -66,7 +66,7 @@ def case_create(request):
     return render(request, "support/form.html", {"form": form})
 
 
-@require_superuser
+@require_permission("support.manage_support_cases")
 def case_detail(request, pk):
     case = get_object_or_404(
         SupportCase.objects.select_related("school", "created_by", "assigned_to"), pk=pk,

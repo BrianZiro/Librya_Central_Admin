@@ -1,21 +1,24 @@
 """Real multi-process claim test (PostgreSQL required)."""
 import multiprocessing as mp
 import os
-import time
 
 import pytest
 from django.db import connections
-from django.utils import timezone
-
-from apps.provisioning.models import ProvisioningJob, JobStatus
-from apps.provisioning.worker import claim_next_job
 
 
-def _claim_worker(wid, queue, dsn):
-    os.environ["DATABASE_URL"] = dsn
-    from django.conf import settings
+def _claim_worker(wid, queue, database_config):
     import django
     django.setup()
+    from django.conf import settings
+    # Django's test runner owns test-database creation. Child worker processes
+    # reuse only that database, never the configured base database.
+    settings.DATABASES["default"]["NAME"] = database_config["NAME"]
+    settings.DATABASES["default"]["USER"] = database_config["USER"]
+    settings.DATABASES["default"]["PASSWORD"] = database_config["PASSWORD"]
+    settings.DATABASES["default"]["HOST"] = database_config["HOST"]
+    settings.DATABASES["default"]["PORT"] = database_config["PORT"]
+    from apps.provisioning.models import ProvisioningJob
+    from apps.provisioning.worker import claim_next_job
     connections.close_all()
     job = claim_next_job(wid)
     queue.put((wid, job.pk if job else None))
@@ -24,10 +27,14 @@ def _claim_worker(wid, queue, dsn):
 
 @pytest.mark.django_db(transaction=True)
 def test_only_one_worker_wins(school, superuser):
+    from apps.provisioning.models import ProvisioningJob
+
     ProvisioningJob.objects.create(school=school, initiator=superuser)
+    database_config = connections["default"].settings_dict.copy()
+    assert database_config["NAME"].startswith("test_"), "Worker children must use the isolated test database."
     q = mp.Queue()
     workers = [
-        mp.Process(target=_claim_worker, args=(f"w{i}", q, "postgres"))
+        mp.Process(target=_claim_worker, args=(f"w{i}", q, database_config))
         for i in range(4)
     ]
     for w in workers:
@@ -42,6 +49,8 @@ def test_only_one_worker_wins(school, superuser):
 
 @pytest.mark.django_db
 def test_claim_transitions_to_claimed(school, superuser):
+    from apps.provisioning.models import ProvisioningJob, JobStatus
+    from apps.provisioning.worker import claim_next_job
     ProvisioningJob.objects.create(school=school, initiator=superuser)
     job = claim_next_job("worker-A")
     assert job is not None

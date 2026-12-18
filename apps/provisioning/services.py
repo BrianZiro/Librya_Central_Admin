@@ -144,7 +144,7 @@ def execute_job(job_id: str, wid: str) -> None:
 
     contract_error = ""
     with transaction.atomic():
-        job = ProvisioningJob.objects.select_for_update().select_related(
+        job = ProvisioningJob.objects.select_for_update(of=("self",)).select_related(
             "initiator"
         ).get(pk=job_id)
         if job.worker_id != wid:

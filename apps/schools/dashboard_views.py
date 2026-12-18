@@ -1,10 +1,10 @@
 from django.shortcuts import render
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from core.redaction import safe_error
 from .models import School
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def dashboard(request):
     schools = School.objects.all()
     active = schools.filter(tenant_status="active").count()

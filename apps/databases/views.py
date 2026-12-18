@@ -1,7 +1,7 @@
 from django.contrib import messages
 from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
-from core.mixins import require_superuser
+from core.mixins import require_permission
 from core.redaction import safe_error
 from .models import TenantDatabase, DatabaseBackup
 from .services import (
@@ -12,13 +12,13 @@ from .services import (
 )
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def database_list(request):
     dbs = TenantDatabase.objects.select_related("school").order_by("-id")
     return render(request, "databases/list.html", {"databases": dbs})
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def database_detail(request, pk):
     db = get_object_or_404(TenantDatabase.objects.select_related("school"), pk=pk)
 
@@ -34,7 +34,7 @@ def database_detail(request, pk):
     })
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def database_refresh_size(request, pk):
     db = get_object_or_404(TenantDatabase, pk=pk)
     if request.method != "POST":
@@ -47,7 +47,7 @@ def database_refresh_size(request, pk):
     return redirect("databases:detail", pk=db.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def backup_create(request, pk):
     db = get_object_or_404(TenantDatabase, pk=pk)
     if request.method != "POST":
@@ -65,7 +65,7 @@ def backup_create(request, pk):
     return redirect("databases:detail", pk=db.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def backup_restore(request, pk, backup_pk):
     db = get_object_or_404(TenantDatabase, pk=pk)
     backup = get_object_or_404(DatabaseBackup, pk=backup_pk, database=db)
@@ -87,7 +87,7 @@ def backup_restore(request, pk, backup_pk):
     return redirect("databases:detail", pk=db.pk)
 
 
-@require_superuser
+@require_permission("schools.manage_school_operations")
 def backup_retry(request, pk, backup_pk):
     db = get_object_or_404(TenantDatabase, pk=pk)
     if request.method != "POST":
