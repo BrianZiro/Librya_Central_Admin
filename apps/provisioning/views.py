@@ -1,8 +1,10 @@
 from django.contrib import messages
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from core.mixins import require_superuser
 from core.services.audit import audit
-from .models import ProvisioningJob
+from .models import JobStatus, ProvisioningJob
 
 
 @require_superuser
@@ -34,22 +36,27 @@ def job_retry(request, pk):
             return redirect("provisioning:detail", pk=job.pk)
         return render(request, "provisioning/confirm_retry.html", {"job": job})
 
-    if not job.can_retry():
-        messages.error(request, "Retry not allowed for this job.")
-        return redirect("provisioning:detail", pk=job.pk)
+    with transaction.atomic():
+        job = ProvisioningJob.objects.select_for_update().get(pk=job.pk)
+        if not job.can_retry():
+            messages.error(request, "Retry not allowed for this job.")
+            return redirect("provisioning:detail", pk=job.pk)
 
-    # Problem 2: prevent duplicates and destructive resumption
-    job.retry_count += 1
-    job.status = "pending"
-    job.last_error = ""
-    job.worker_id = ""
-    job.claimed_at = None
-    job.heartbeat_at = None
-    job.finished_at = None
-    job.save(update_fields=[
-        "retry_count", "status", "last_error",
-        "worker_id", "claimed_at", "heartbeat_at", "finished_at", "updated_at",
-    ])
+        job.retry_count += 1
+        job.transition_to(JobStatus.PENDING)
+        job.last_error = ""
+        job.worker_id = ""
+        job.claimed_at = None
+        job.heartbeat_at = None
+        job.finished_at = None
+        job.save(update_fields=[
+            "retry_count", "status", "last_error", "worker_id",
+            "claimed_at", "heartbeat_at", "finished_at", "updated_at",
+        ])
+        from apps.schools.models import School, TenantStatus
+        School.objects.filter(pk=job.school_id).update(
+            tenant_status=TenantStatus.PROVISIONING, updated_at=timezone.now(),
+        )
 
     audit(admin=request.user, action="provisioning.retry",
           object_type="ProvisioningJob", object_id=str(job.pk),

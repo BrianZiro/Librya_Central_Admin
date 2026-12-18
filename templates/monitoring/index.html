@@ -2,7 +2,9 @@
 {% block content %}
 <div class="panel-header">
   <h1>Monitoring</h1>
-  <a class="btn btn-secondary" href="?refresh=1">Refresh</a>
+  <form method="post">{% csrf_token %}
+    <button class="btn btn-secondary">Refresh platform and all tenant checks</button>
+  </form>
 </div>
 
 <div class="cards">
@@ -29,8 +31,34 @@
     <div class="label">Nginx</div>
     <div class="value">{{ snapshot.nginx.data.status }}</div>
   </div>
+  <div class="card">
+    <div class="label">Provisioner helper</div>
+    <div class="value">{{ snapshot.helper.data.status }}</div>
+  </div>
+  <div class="card">
+    <div class="label">Provisioning worker</div>
+    <div class="value">{{ snapshot.worker.data.status }}</div>
+  </div>
 </div>
 
 <p><small>Cached for {{ snapshot.ttl }} seconds. Failures shown as
   <strong>unknown</strong>, not healthy.</small></p>
+
+<h2>Tenant health</h2>
+<table class="table">
+  <thead><tr><th>School</th><th>State</th><th>Service</th><th>HTTP</th><th>Database</th><th>Hostname</th><th></th></tr></thead>
+  <tbody>
+    {% for row in tenants %}
+      <tr>
+        <td><a href="{% url 'schools:detail' row.school.pk %}">{{ row.school.name }}</a></td>
+        <td>{{ row.school.get_tenant_status_display }}</td>
+        <td>{% if row.checks.service.stale %}stale · {% endif %}{{ row.checks.service.status }}</td>
+        <td>{% if row.checks.http.stale %}stale · {% endif %}{{ row.checks.http.status }}</td>
+        <td>{% if row.checks.database.stale %}stale · {% endif %}{{ row.checks.database.status }}</td>
+        <td>{% if row.checks.hostname.stale %}stale · {% endif %}{{ row.checks.hostname.status }}</td>
+        <td><form method="post" action="{% url 'monitoring:tenant_refresh' row.school.pk %}">{% csrf_token %}<button class="link-btn">Check now</button></form></td>
+      </tr>
+    {% empty %}<tr><td colspan="7" class="empty">No active or suspended tenant schools.</td></tr>{% endfor %}
+  </tbody>
+</table>
 {% endblock %}

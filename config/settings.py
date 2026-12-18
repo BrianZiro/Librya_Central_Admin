@@ -69,6 +69,8 @@ INSTALLED_APPS = [
     "apps.audit",
     "apps.notifications",
     "apps.settings_app",
+    "apps.reports",
+    "apps.support",
 ]
 
 MIDDLEWARE = [
@@ -96,6 +98,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "apps.notifications.context_processors.notifications_processor",
+                "apps.settings_app.context_processors.platform_context",
             ],
         },
     },
@@ -115,6 +118,15 @@ DATABASES = {
         "ATOMIC_REQUESTS": False,  # explicit transaction boundaries only
     }
 }
+
+# Tests must use an explicitly named disposable database. Requiring a
+# separate test DB name prevents pytest-django from silently deriving a test
+# database from production configuration.
+if env_bool("DJANGO_TESTING", False):
+    _test_db_name = env("TEST_DB_NAME", required=True)
+    if _test_db_name == DATABASES["default"]["NAME"] or not _test_db_name.startswith("test_"):
+        raise RuntimeError("TEST_DB_NAME must be a separate database prefixed with 'test_'.")
+    DATABASES["default"]["TEST"] = {"NAME": _test_db_name}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
@@ -249,11 +261,17 @@ MONITORING_COMMAND_TIMEOUT = env_int("MONITORING_COMMAND_TIMEOUT", 5)
 # ---------------------------------------------------------------------------
 # Background worker (Problem 1)
 # ---------------------------------------------------------------------------
-WORKER_LEASE_SECONDS = env_int("WORKER_LEASE_SECONDS", 600)          # 10 min
 WORKER_HEARTBEAT_SECONDS = env_int("WORKER_HEARTBEAT_SECONDS", 30)
 WORKER_MAX_RETRIES = env_int("WORKER_MAX_RETRIES", 3)
-WORKER_STALE_AFTER_SECONDS = env_int("WORKER_STALE_AFTER_SECONDS", 900)  # 15 min
+WORKER_STALE_AFTER_SECONDS = env_int("WORKER_STALE_AFTER_SECONDS", 1200)  # must exceed tenant migrate timeout
 WORKER_POLL_INTERVAL = env_int("WORKER_POLL_INTERVAL", 5)
+PROVISIONER_MIGRATION_TIMEOUT = env_int("PROVISIONER_MIGRATION_TIMEOUT", 960)
+PROVISIONER_BACKUP_TIMEOUT = env_int("PROVISIONER_BACKUP_TIMEOUT", 960)
+PROVISIONER_RESTORE_TIMEOUT = env_int("PROVISIONER_RESTORE_TIMEOUT", 1900)
+if WORKER_STALE_AFTER_SECONDS <= PROVISIONER_MIGRATION_TIMEOUT:
+    raise RuntimeError(
+        "WORKER_STALE_AFTER_SECONDS must exceed PROVISIONER_MIGRATION_TIMEOUT."
+    )
 
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "no-reply@librya.co.ke")
 EMAIL_HOST = env("EMAIL_HOST", "")

@@ -4,7 +4,7 @@ from .models import PlatformSettings
 
 @admin.register(PlatformSettings)
 class PlatformSettingsAdmin(admin.ModelAdmin):
-    list_display = ("platform_name", "default_tenant_domain", "updated_at")
+    list_display = ("platform_name", "default_tenant_domain", "default_backup_frequency", "updated_at")
 
     def has_add_permission(self, request):
         # Singleton row only

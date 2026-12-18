@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Extend {{ school.name }} demo{% endblock %}
+{% block content %}
+<h1>Extend demo</h1>
+<section class="panel">
+  <dl class="detail-grid">
+    <dt>School</dt><dd>{{ school.name }}</dd>
+    <dt>Subdomain</dt><dd>{{ school.subdomain }}</dd>
+    <dt>Current expiry</dt>
+    <dd>{% if school.demo_expires_at %}{{ school.demo_expires_at|date:"Y-m-d H:i" }}{% else %}Not set{% endif %}</dd>
+  </dl>
+</section>
+<form method="post" class="panel">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <div class="btn-group">
+    <button class="btn btn-primary" type="submit">Extend demo</button>
+    <a class="btn btn-secondary" href="{% url 'demo:index' %}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

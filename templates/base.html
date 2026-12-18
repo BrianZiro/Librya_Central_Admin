@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Librya Central{% endblock %}</title>
+  <title>{% block title %}{{ platform_name }}{% endblock %}</title>
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
 </head>
 <body>
@@ -12,7 +12,7 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <span class="brand-mark">L</span>
-      <span class="brand-name">Librya Central</span>
+      <span class="brand-name">{{ platform_name }}</span>
     </div>
     <nav>
       <a href="{% url 'dashboard:home' %}">Dashboard</a>
@@ -21,6 +21,11 @@
       <a href="{% url 'subscriptions:plans' %}">Subscriptions</a>
       <a href="{% url 'payments:list' %}">Payments</a>
       <a href="{% url 'monitoring:index' %}">Monitoring</a>
+      <a href="{% url 'databases:list' %}">Databases</a>
+      <a href="{% url 'services:list' %}">Services</a>
+      <a href="{% url 'reports:index' %}">Reports</a>
+      <a href="{% url 'support:list' %}">Support</a>
+      <a href="{% url 'admin:auth_user_changelist' %}">Administrator accounts</a>
       <a href="{% url 'audit:list' %}">Audit Logs</a>
       <a href="{% url 'notifications:list' %}">
         Notifications
@@ -50,8 +55,15 @@
     <main class="content">
       {% block content %}{% endblock %}
     </main>
+    {% if platform_support_email or platform_support_phone %}
+      <footer class="content"><small>
+        {% if platform_support_email %}<a href="mailto:{{ platform_support_email }}">{{ platform_support_email }}</a>{% endif %}
+        {% if platform_support_email and platform_support_phone %} · {% endif %}
+        {% if platform_support_phone %}{{ platform_support_phone }}{% endif %}
+      </small></footer>
+    {% endif %}
   </div>
 </div>
-<script src="{% static 'js/app.js' %}"></script>
+<script src="{% static 'js/main.js' %}" defer></script>
 </body>
 </html>

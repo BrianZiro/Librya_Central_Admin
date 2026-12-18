@@ -1,6 +1,7 @@
 import pytest
 from django.contrib.auth import get_user_model
 from apps.schools.models import School
+from apps.provisioning.models import ProvisioningJob
 
 User = get_user_model()
 
@@ -49,3 +50,18 @@ def test_non_superuser_blocked(client, db):
     client.force_login(u)
     response = client.get("/schools/")
     assert response.status_code == 403
+
+
+@pytest.mark.django_db
+def test_school_creation_and_provisioning_job_are_atomic(client_logged):
+    response = client_logged.post("/schools/create/", {
+        "name": "Atomic School", "slug": "atomicschool",
+        "email": "atomic@example.com", "county": "nairobi",
+        "category": "secondary", "initial_admin_full_name": "First Admin",
+        "initial_admin_email": "admin@atomic.example",
+        "initial_admin_password": "VeryStrongPassw0rd!",
+    })
+
+    school = School.objects.get(slug="atomicschool")
+    assert response.status_code == 302
+    assert ProvisioningJob.objects.filter(school=school).count() == 1

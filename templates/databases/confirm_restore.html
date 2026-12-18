@@ -4,8 +4,8 @@
 <p><strong>This will restore to a NEW temporary database.</strong>
    The live database is not modified.</p>
 <ul>
-  <li>Backup: <code>{{ backup.file_path }}</code></li>
   <li>Size: {{ backup.size_mb|default:"unknown" }} MB</li>
+  <li>Artifact verification: {% if backup.is_verified %}verified{% else %}not verified{% endif %}</li>
   <li>Created: {{ backup.created_at|date:"Y-m-d H:i" }}</li>
 </ul>
 <form method="post">

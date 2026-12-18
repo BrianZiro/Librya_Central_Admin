@@ -16,6 +16,11 @@ def tenant_service(school):
 
 @pytest.fixture
 def tenant_db(school):
+    from apps.schools.models import TenantStatus
+    school.db_name = f"librya_{school.slug}_db"
+    school.db_user = f"librya_{school.slug}_user"
+    school.tenant_status = TenantStatus.ACTIVE
+    school.save(update_fields=["db_name", "db_user", "tenant_status"])
     return TenantDatabase.objects.create(
         school=school, db_name=f"librya_{school.slug}_db",
         db_user=f"librya_{school.slug}_user",
@@ -41,20 +46,11 @@ def test_health_unknown(mock_prov, tenant_service):
 
 
 @patch("apps.databases.services.call_provisioner")
-def test_backup_success(mock_prov, tenant_db, superuser):
-    mock_prov.return_value = {"path": "/var/backups/x.dump", "size_mb": 5}
+def test_manual_backup_is_queued(mock_prov, tenant_db, superuser):
     backup = create_backup(tenant_db, initiated_by=superuser)
-    assert backup.status == "completed"
-    assert backup.file_path == "/var/backups/x.dump"
-
-
-@patch("apps.databases.services.call_provisioner")
-def test_backup_failure(mock_prov, tenant_db, superuser):
-    from core.infrastructure.runner import ProvisionerError
-    mock_prov.side_effect = ProvisionerError("pg_dump failed")
-    backup = create_backup(tenant_db, initiated_by=superuser)
-    assert backup.status == "failed"
-    assert "pg_dump failed" in backup.error
+    assert backup.status == "pending"
+    assert backup.backup_type == "manual"
+    mock_prov.assert_not_called()
 
 
 def test_backup_refuses_pilot(tenant_db, superuser):

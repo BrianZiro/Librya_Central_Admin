@@ -1,0 +1,16 @@
+[Unit]
+Description=Librya Central Tenant Backup Cycle
+After=network.target postgresql.service librya-central.service
+
+[Service]
+Type=oneshot
+User=librya-central
+Group=librya-central
+WorkingDirectory=/var/www/Librya_Central_Admin
+EnvironmentFile=/var/www/Librya_Central_Admin/.env
+ExecStart=/var/www/Librya_Central_Admin/venv/bin/python manage.py run_backup_cycle --limit 4
+TimeoutStartSec=2h
+TimeoutStopSec=20min
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true

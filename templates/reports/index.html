@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header"><h1>Platform operations reports</h1>
+  <div class="btn-group">
+    <a class="btn btn-secondary" href="?export=schools&amp;start={{ start }}&amp;end={{ end }}&amp;school={{ school_id }}&amp;school_status={{ school_status }}">Export schools CSV</a>
+    <a class="btn btn-secondary" href="?export=backups&amp;start={{ start }}&amp;end={{ end }}&amp;school={{ school_id }}&amp;backup_status={{ backup_status }}">Export backups CSV</a>
+  </div>
+</div>
+<form method="get" class="filters">
+  <label>From <input type="date" name="start" value="{{ start }}"></label>
+  <label>To <input type="date" name="end" value="{{ end }}"></label>
+  <select name="school"><option value="">All schools</option>{% for school in school_options %}<option value="{{ school.pk }}" {% if school_id == school.pk|stringformat:"s" %}selected{% endif %}>{{ school.name }}</option>{% endfor %}</select>
+  <select name="school_status"><option value="">All school states</option>{% for value,label in school_statuses %}<option value="{{ value }}" {% if school_status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <select name="backup_status"><option value="">All backup states</option>{% for value,label in backup_statuses %}<option value="{{ value }}" {% if backup_status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <button class="btn btn-secondary">Apply</button>
+</form>
+<section class="panel"><h2>Schools</h2><p>Total in scope: {{ schools.count }} · Active {{ school_counts.active|default:0 }} · Suspended {{ school_counts.suspended|default:0 }} · Archived {{ school_counts.archived|default:0 }} · Demos in scope {{ demo_count }} · Awaiting provisioning {{ waiting_count }}</p></section>
+<section class="panel"><h2>Infrastructure</h2><p>Registered databases {{ database_count }} · Allocated ports {{ allocated_ports }} · Provisioning jobs {{ job_count }} · Pending jobs {{ pending_jobs }} · Failed/attention jobs {{ failed_jobs }}</p><p>Tenant service states: {% for state,count in service_counts.items %}{{ state }} {{ count }}{% if not forloop.last %} · {% endif %}{% endfor %}</p><p>Provisioning success rate {% if provisioning_success_rate != None %}{{ provisioning_success_rate }}%{% else %}No completed jobs{% endif %} · Average duration {% if average_provisioning_seconds != None %}{{ average_provisioning_seconds }} seconds{% else %}No data{% endif %}</p></section>
+<section class="panel"><h2>Backups</h2><p>Total {{ backup_count }} · Completed {{ backup_success_count }} · Failed {{ backup_failure_count }} · Verified {{ verified_backup_count }} · Restore-tested {{ restore_tested_count }} · Expiring in 7 days {{ expiring_backups }} · Stored bytes {{ backup_storage_bytes }}</p></section>
+<section class="panel"><h2>Unhealthy monitoring alerts (7 days)</h2><table class="table"><thead><tr><th>Time</th><th>School</th><th>Component</th></tr></thead><tbody>{% for alert in alerts %}<tr><td>{{ alert.checked_at|date:"Y-m-d H:i" }}</td><td>{{ alert.school.name|default:"Central Admin" }}</td><td>{{ alert.component }}</td></tr>{% empty %}<tr><td colspan="3" class="empty">No stored alerts.</td></tr>{% endfor %}</tbody></table></section>
+<section class="panel"><h2>Recent administrative activity</h2><table class="table"><thead><tr><th>Time</th><th>Administrator</th><th>Action</th><th>Success</th></tr></thead><tbody>{% for event in activity %}<tr><td>{{ event.created_at|date:"Y-m-d H:i" }}</td><td>{{ event.admin|default:"System" }}</td><td>{{ event.action }}</td><td>{{ event.success|yesno:"Yes,No" }}</td></tr>{% empty %}<tr><td colspan="4" class="empty">No recent activity.</td></tr>{% endfor %}</tbody></table></section>
+{% endblock %}

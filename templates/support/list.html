@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header"><h1>Support cases</h1><a class="btn btn-primary" href="{% url 'support:create' %}">New case</a></div>
+<form method="get" class="filters">
+  <input name="q" value="{{ q }}" placeholder="Search title or school">
+  <select name="status"><option value="">All statuses</option>{% for v,label in statuses %}<option value="{{ v }}" {% if status == v %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <select name="priority"><option value="">All priorities</option>{% for v,label in priorities %}<option value="{{ v }}" {% if priority == v %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <button class="btn btn-secondary">Filter</button>
+</form>
+<table class="table"><thead><tr><th>Case</th><th>School</th><th>Status</th><th>Priority</th><th>Assigned</th><th>Updated</th></tr></thead><tbody>
+{% for case in page %}<tr><td><a href="{% url 'support:detail' case.pk %}">{{ case.title }}</a></td><td>{{ case.school.name }}</td><td>{{ case.get_status_display }}</td><td>{{ case.get_priority_display }}</td><td>{{ case.assigned_to|default:"Unassigned" }}</td><td>{{ case.updated_at|date:"Y-m-d H:i" }}</td></tr>
+{% empty %}<tr><td colspan="6" class="empty">No support cases found.</td></tr>{% endfor %}
+</tbody></table>
+{% include "partials/pagination.html" with page=page %}
+{% endblock %}

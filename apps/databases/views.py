@@ -1,4 +1,5 @@
 from django.contrib import messages
+from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect, render
 from core.mixins import require_superuser
 from core.redaction import safe_error
@@ -53,12 +54,14 @@ def backup_create(request, pk):
         return render(request, "databases/confirm_backup.html", {"database": db})
     try:
         backup = create_backup(db, initiated_by=request.user)
-        if backup.status == DatabaseBackup.Status.COMPLETED:
-            messages.success(request, "Backup completed.")
-        else:
-            messages.error(request, f"Backup failed: {backup.error}")
-    except ValueError as exc:
-        messages.error(request, str(exc))
+        messages.success(request, "Backup queued. Its result will appear in backup history.")
+    except Exception as exc:
+        error = safe_error(exc, 200)
+        from core.services.audit import audit
+        audit(admin=request.user, action="backup.manual.rejected",
+              object_type="TenantDatabase", object_id=str(db.pk), success=False,
+              details={"error": error}, request=request)
+        messages.error(request, f"Could not queue backup: {error}")
     return redirect("databases:detail", pk=db.pk)
 
 
@@ -81,4 +84,38 @@ def backup_restore(request, pk, backup_pk):
         )
     else:
         messages.error(request, f"Restore failed: {result.get('error')}")
+    return redirect("databases:detail", pk=db.pk)
+
+
+@require_superuser
+def backup_retry(request, pk, backup_pk):
+    db = get_object_or_404(TenantDatabase, pk=pk)
+    if request.method != "POST":
+        return redirect("databases:detail", pk=db.pk)
+    with transaction.atomic():
+        TenantDatabase.objects.select_for_update().get(pk=db.pk)
+        backup = get_object_or_404(
+            DatabaseBackup.objects.select_for_update(), pk=backup_pk, database=db,
+        )
+        if backup.status != DatabaseBackup.Status.FAILED or backup.attempts >= 3:
+            from core.services.audit import audit
+            audit(admin=request.user, action="backup.retry.rejected",
+                  object_type="DatabaseBackup", object_id=str(backup.pk), success=False,
+                  details={"reason": "not eligible"}, request=request)
+            messages.error(request, "This backup is not eligible for retry.")
+            return redirect("databases:detail", pk=db.pk)
+        if DatabaseBackup.objects.filter(
+            database=db, status__in=[DatabaseBackup.Status.PENDING, DatabaseBackup.Status.RUNNING],
+        ).exclude(pk=backup.pk).exists():
+            messages.error(request, "Another backup for this tenant is already queued or running.")
+            return redirect("databases:detail", pk=db.pk)
+        backup.status = DatabaseBackup.Status.PENDING
+        backup.error = ""
+        backup.next_retry_at = None
+        backup.save(update_fields=["status", "error", "next_retry_at"])
+    from core.services.audit import audit
+    audit(admin=request.user, action="backup.retry.queued",
+          object_type="DatabaseBackup", object_id=str(backup.pk), success=True,
+          details={"tenant": db.school.slug}, request=request)
+    messages.success(request, "Backup retry queued.")
     return redirect("databases:detail", pk=db.pk)

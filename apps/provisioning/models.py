@@ -143,7 +143,18 @@ class ProvisioningJob(models.Model):
         Transition, optionally verifying that `worker_id` still owns the job.
         Raises ValueError on illegal transition or lost ownership.
         """
+        # Same-state transitions are used when several steps belong to one
+        # lifecycle state. They still need to prove the worker owns the row;
+        # otherwise a worker that lost its lease can continue dispatching work.
         if new_status == self.status:
+            qs = ProvisioningJob.objects.filter(pk=self.pk, status=self.status)
+            if worker_id is not None:
+                qs = qs.filter(worker_id=worker_id)
+            updated = qs.update(status=new_status, updated_at=timezone.now())
+            if updated != 1:
+                raise RuntimeError(
+                    f"Lost ownership of job {self.pk} during same-state transition"
+                )
             return
 
         allowed = ALLOWED_TRANSITIONS.get(self.status, set())

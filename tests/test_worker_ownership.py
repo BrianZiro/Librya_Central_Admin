@@ -22,3 +22,13 @@ def test_transition_requires_owner(school, superuser):
     )
     with pytest.raises(RuntimeError):
         job.transition_to(JobStatus.VALIDATING, worker_id="w-B")
+
+
+@pytest.mark.django_db
+def test_same_state_transition_requires_owner(school, superuser):
+    job = ProvisioningJob.objects.create(
+        school=school, initiator=superuser,
+        status=JobStatus.VALIDATING, worker_id="w-A",
+    )
+    with pytest.raises(RuntimeError):
+        job.transition_to(JobStatus.VALIDATING, worker_id="w-B")

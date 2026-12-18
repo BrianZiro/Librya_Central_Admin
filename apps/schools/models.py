@@ -1,5 +1,5 @@
 import uuid
-from django.core.validators import MinLengthValidator
+from django.core.validators import MinLengthValidator, MinValueValidator, MaxValueValidator
 from django.db import models
 from core.crypto import encrypt, decrypt
 from core.infrastructure.validators import validate_slug
@@ -33,6 +33,13 @@ class TenantStatus(models.TextChoices):
     ARCHIVED = "archived", "Archived"
 
 
+class BackupFrequency(models.TextChoices):
+    INHERIT = "inherit", "Use platform default"
+    DAILY = "daily", "Daily"
+    WEEKLY = "weekly", "Weekly"
+    DISABLED = "disabled", "Disabled"
+
+
 class School(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=200)
@@ -52,6 +59,13 @@ class School(models.Model):
     )
     is_demo = models.BooleanField(default=False)
     demo_expires_at = models.DateTimeField(null=True, blank=True)  # Problem 8
+    backup_frequency = models.CharField(
+        max_length=12, choices=BackupFrequency.choices,
+        default=BackupFrequency.INHERIT,
+    )
+    backup_retention_days = models.PositiveIntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1), MaxValueValidator(3650)],
+    )
 
     # Tenant infra
     db_name = models.CharField(max_length=100, blank=True)
@@ -78,6 +92,16 @@ class School(models.Model):
             models.CheckConstraint(
                 check=models.Q(db_name="") | ~models.Q(db_name="librya_db"),
                 name="school_not_pilot_db",
+            ),
+            models.UniqueConstraint(
+                fields=["app_port"],
+                condition=models.Q(app_port__isnull=False),
+                name="school_unique_app_port",
+            ),
+            models.CheckConstraint(
+                check=(models.Q(app_port__isnull=True) |
+                       models.Q(app_port__gte=8020, app_port__lte=8199)),
+                name="school_tenant_port_range",
             ),
         ]
 

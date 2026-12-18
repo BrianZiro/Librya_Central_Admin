@@ -1,3 +1,4 @@
+import hashlib
 import re
 from django.core.exceptions import ValidationError
 
@@ -47,6 +48,24 @@ def validate_db_user(value: str) -> str:
     if value == PILOT_DB_USER:
         raise ValidationError("Pilot user is off-limits.")
     return value
+
+
+def validate_tenant_db_for_slug(db_name: str, slug: str) -> str:
+    validate_slug(slug)
+    validate_db_name(db_name)
+    expected = f"{tenant_db_names(slug)[0]}"
+    if db_name != expected:
+        raise ValidationError("Tenant database name does not match its slug.")
+    return db_name
+
+
+def tenant_db_names(slug: str) -> tuple[str, str]:
+    validate_slug(slug)
+    component = slug.replace("-", "_")
+    if len(component) > 50:
+        digest = hashlib.sha256(slug.encode("utf-8")).hexdigest()[:8]
+        component = f"{component[:41]}_{digest}"
+    return f"librya_{component}_db", f"librya_{component}_user"
 
 
 def validate_service_name(value: str) -> str:

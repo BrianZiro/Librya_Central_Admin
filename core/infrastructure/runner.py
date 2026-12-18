@@ -26,17 +26,55 @@ def _validate_params(operation: str, params: dict) -> dict:
     from core.infrastructure import validators
 
     p = dict(params or {})
+    if operation == "allocate_port":
+        validators.validate_slug(p.get("slug", ""))
+        if (p.get("min_port") != settings.TENANT_PORT_MIN or
+                p.get("max_port") != settings.TENANT_PORT_MAX):
+            raise ProvisionerError("Tenant port range does not match platform settings.")
+        used = p.get("used_ports", [])
+        if not isinstance(used, list) or any(
+            not isinstance(port, int) or not settings.TENANT_PORT_MIN <= port <= settings.TENANT_PORT_MAX
+            for port in used
+        ):
+            raise ProvisionerError("Invalid reserved port list.")
     if operation in {
-        "create_tenant_database", "tenant_db_size",
-        "tenant_db_backup", "delete_temp_database",
+        "create_tenant_database", "create_tenant_role", "tenant_db_size",
+        "tenant_db_connectivity", "tenant_db_backup", "tenant_db_backup_verify",
+        "tenant_db_backup_delete", "tenant_db_restore",
     }:
-        validators.validate_db_name(p.get("db_name", ""))
-    if operation == "create_tenant_role":
-        validators.validate_db_name(p.get("db_name", ""))
+        validators.validate_tenant_db_for_slug(
+            p.get("db_name", ""), p.get("slug", "")
+        )
+    if operation in {"tenant_db_backup", "tenant_db_backup_verify", "tenant_db_backup_delete", "tenant_db_restore"}:
+        import uuid
+        try:
+            p["backup_id"] = str(uuid.UUID(str(p.get("backup_id", ""))))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ProvisionerError("Invalid backup identifier.") from exc
+    if operation in {"tenant_db_backup_delete", "tenant_db_restore"}:
+        checksum = p.get("sha256" if operation == "tenant_db_backup_delete" else "expected_sha256", "")
+        if not isinstance(checksum, str) or len(checksum) != 64 or any(c not in "0123456789abcdef" for c in checksum):
+            raise ProvisionerError("Invalid backup checksum.")
+    if operation == "tenant_db_backup_verify" and "expected_sha256" in p:
+        checksum = p["expected_sha256"]
+        if (not isinstance(checksum, str) or len(checksum) != 64
+                or any(c not in "0123456789abcdef" for c in checksum)):
+            raise ProvisionerError("Invalid backup checksum.")
+    if operation in {
+        "create_tenant_role", "tenant_db_restore", "tenant_db_connectivity",
+    }:
         validators.validate_db_user(p.get("db_user", ""))
-        if not isinstance(p.get("password"), str) or len(p["password"]) < 16:
+        expected_user = validators.tenant_db_names(p["slug"])[1]
+        if p["db_user"] != expected_user:
+            raise ProvisionerError("Tenant database user does not match its slug.")
+    if operation in {"create_tenant_role", "tenant_db_connectivity"}:
+        password_key = "db_password" if operation == "tenant_db_connectivity" else "password"
+        if not isinstance(p.get(password_key), str) or len(p[password_key]) < 16:
             raise ProvisionerError("Tenant DB password too short.")
-    if operation in {"write_tenant_env", "tenant_migrate", "tenant_create_superuser"}:
+    if operation in {
+        "write_tenant_env", "tenant_migrate", "tenant_create_superuser",
+        "tenant_hostname_check",
+    }:
         validators.validate_slug(p.get("slug", ""))
     if operation == "systemctl_tenant_action":
         validators.validate_service_name(p.get("service_name", ""))
@@ -94,6 +132,11 @@ def call_provisioner(operation: str, params: dict | None = None, timeout: int | 
         logger.error("Provisioner returned malformed JSON op=%s", operation)
         raise ProvisionerError("Invalid response from provisioning service.")
 
+    if not isinstance(response, dict) or response.get("protocol_version") != 2:
+        raise ProvisionerError("Provisioning service protocol is incompatible.")
+    if response.get("operation") not in {operation, "unknown"}:
+        raise ProvisionerError("Provisioning service returned a mismatched operation.")
+
     if not response.get("ok"):
         # The helper is responsible for scrubbing its own error text,
         # but redact once more defensively.
@@ -101,4 +144,7 @@ def call_provisioner(operation: str, params: dict | None = None, timeout: int | 
         err = redact(response.get("error", "Unknown provisioning error."))
         raise ProvisionerError(err)
 
-    return response.get("result", {})
+    result = response.get("result")
+    if not isinstance(result, dict):
+        raise ProvisionerError("Provisioning service returned an invalid result.")
+    return result

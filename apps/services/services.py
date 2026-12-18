@@ -21,13 +21,21 @@ def perform_action(service: TenantService, action: str, initiated_by=None) -> di
         ok = bool(result.get("ok"))
         if action == "restart":
             service.last_restart = timezone.now()
-        service.status = (
-            TenantService.State.RUNNING if ok else TenantService.State.DEGRADED
-        )
+        if not ok:
+            service.status = TenantService.State.DEGRADED
+        elif action == "status" and result.get("state") == "inactive":
+            service.status = TenantService.State.STOPPED
+        elif action == "stop":
+            service.status = TenantService.State.STOPPED
+        else:
+            service.status = TenantService.State.RUNNING
+        if ok:
+            service.last_error = ""
         service.save()
-        audit(admin=initiated_by, action=f"service.{action}",
-              object_type="TenantService", object_id=str(service.pk),
-              success=ok, details={"output": (result.get("output") or "")[:300]})
+        if action != "status" or initiated_by is not None:
+            audit(admin=initiated_by, action=f"service.{action}",
+                  object_type="TenantService", object_id=str(service.pk),
+                  success=ok, details={"output": (result.get("output") or "")[:300]})
         return result
     except ProvisionerError as exc:
         msg = safe_error(exc, 500)
@@ -64,3 +72,19 @@ def check_health(service: TenantService) -> dict:
         return {"healthy": False, "detail": msg,
                 "checked_at": service.last_health_check.isoformat(),
                 "unknown": True}
+
+
+def check_hostname(school) -> dict:
+    """Confirm the enabled Nginx site routes this tenant host to its port."""
+    from apps.settings_app.runtime import get_platform_setting
+
+    domain = school.subdomain or (
+        f"{school.slug}.{get_platform_setting('default_tenant_domain')}"
+    )
+    try:
+        result = call_provisioner("tenant_hostname_check", {
+            "slug": school.slug, "domain": domain, "port": school.app_port,
+        })
+        return {"configured": bool(result.get("configured"))}
+    except ProvisionerError as exc:
+        return {"configured": False, "error": safe_error(exc, 300)}

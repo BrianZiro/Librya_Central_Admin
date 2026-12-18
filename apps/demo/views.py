@@ -68,8 +68,11 @@ def demo_suspend(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method != "POST":
         return render(request, "demo/confirm_suspend.html", {"school": school})
-    suspend_demo(school=school, admin_user=request.user)
-    messages.success(request, "Demo suspended.")
+    try:
+        suspend_demo(school=school, admin_user=request.user)
+        messages.success(request, "Demo suspended and its service stopped.")
+    except ValueError as exc:
+        messages.error(request, str(exc))
     return redirect("demo:index")
 
 
@@ -78,8 +81,11 @@ def demo_reactivate(request, pk):
     school = get_object_or_404(School, pk=pk, is_demo=True)
     if request.method != "POST":
         return render(request, "demo/confirm_reactivate.html", {"school": school})
-    reactivate_demo(school=school, admin_user=request.user)
-    messages.success(request, "Demo reactivated.")
+    try:
+        reactivate_demo(school=school, admin_user=request.user)
+        messages.success(request, "Demo reactivated after service checks.")
+    except ValueError as exc:
+        messages.error(request, str(exc))
     return redirect("demo:index")
 
 

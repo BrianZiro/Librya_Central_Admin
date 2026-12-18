@@ -5,10 +5,13 @@ After=network.target
 [Service]
 Type=simple
 User=root
+Group=librya-central
+EnvironmentFile=/etc/librya/provisioner.env
 ExecStart=/usr/bin/python3 /opt/librya-provisioner/provisioner.py
 Restart=on-failure
 RuntimeDirectory=librya-provisioner
 RuntimeDirectoryMode=0750
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

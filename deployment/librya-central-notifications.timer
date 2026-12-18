@@ -1,0 +1,11 @@
+[Unit]
+Description=Deliver Librya Central notifications every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=15s
+Unit=librya-central-notifications.service
+
+[Install]
+WantedBy=timers.target

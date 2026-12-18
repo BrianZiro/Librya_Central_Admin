@@ -1,10 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Reset demo {{ school.slug }}?</h1>
-<p><strong>All data in this demo tenant will be destroyed.</strong></p>
-<form method="post">
-  {% csrf_token %}
-  <button class="btn btn-danger">Reset demo</button>
-  <a class="btn btn-secondary" href="{% url 'demo:index' %}">Cancel</a>
-</form>
+<h1>Reset demo {{ school.slug }}</h1>
+<section class="panel">
+  <p>Demo reset is currently unavailable. The platform does not yet have a verified
+    baseline backup and reversible database cutover for this tenant.</p>
+  <p>No database or tenant service will be changed.</p>
+  <a class="btn btn-secondary" href="{% url 'demo:index' %}">Back to demos</a>
+</section>
 {% endblock %}

@@ -18,6 +18,14 @@ def test_full_flow_success(mock_prov, ready_school, superuser):
     def fake(op, params=None, timeout=None):
         if op == "allocate_port":
             return {"port": 8123}
+        if op == "create_tenant_database":
+            return {"verified": True}
+        if op == "create_tenant_role":
+            return {"verified": True}
+        if op == "tenant_db_connectivity":
+            return {"connected": True}
+        if op == "systemctl_tenant_action":
+            return {"ok": True, "active": True}
         if op == "tenant_health_check":
             return {"healthy": True}
         return {}
@@ -25,6 +33,7 @@ def test_full_flow_success(mock_prov, ready_school, superuser):
 
     job = ProvisioningJob.objects.create(
         school=ready_school, initiator=superuser,
+        status=JobStatus.CLAIMED, worker_id="worker-A",
         admin_full_name="A", admin_email="a@example.com",
     )
     job.admin_password = "SuperStrongPass!1"

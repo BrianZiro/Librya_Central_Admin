@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import patch
 from apps.schools.models import School
-from apps.provisioning.services import run_provisioning_job
+from apps.provisioning.services import execute_job
 from apps.provisioning.models import ProvisioningJob, JobStatus
 
 
@@ -21,6 +21,14 @@ def test_provisioning_happy_path(mock_prov, school, db, django_user_model):
     def fake_call(op, params=None, timeout=None):
         if op == "allocate_port":
             return {"port": 8123}
+        if op == "create_tenant_database":
+            return {"verified": True}
+        if op == "create_tenant_role":
+            return {"verified": True}
+        if op == "tenant_db_connectivity":
+            return {"connected": True}
+        if op == "systemctl_tenant_action":
+            return {"ok": True, "active": True}
         if op == "tenant_health_check":
             return {"healthy": True}
         return {}
@@ -29,9 +37,11 @@ def test_provisioning_happy_path(mock_prov, school, db, django_user_model):
     job = ProvisioningJob.objects.create(
         school=school, initiator=admin,
         admin_full_name="Admin", admin_email="x@example.com",
-        admin_password_enc="VeryStrongPassword!",
+        status=JobStatus.CLAIMED, worker_id="test-worker",
     )
-    run_provisioning_job(job.pk)
+    job.admin_password = "VeryStrongPassword!"
+    job.save()
+    execute_job(str(job.pk), "test-worker")
     job.refresh_from_db()
     school.refresh_from_db()
     assert job.status == JobStatus.COMPLETED
@@ -43,9 +53,13 @@ def test_provisioning_failure(mock_prov, school, db, django_user_model):
     admin = django_user_model.objects.create_superuser(
         username="a2@librya.co.ke", password="pw", email="a2@librya.co.ke"
     )
-    mock_prov.side_effect = RuntimeError("infra down")
-    job = ProvisioningJob.objects.create(school=school, initiator=admin)
-    run_provisioning_job(job.pk)
+    from core.infrastructure.runner import ProvisionerError
+    mock_prov.side_effect = ProvisionerError("infra down")
+    job = ProvisioningJob.objects.create(
+        school=school, initiator=admin,
+        status=JobStatus.CLAIMED, worker_id="test-worker",
+    )
+    execute_job(str(job.pk), "test-worker")
     job.refresh_from_db()
     assert job.status == JobStatus.FAILED
     assert "infra down" in job.last_error

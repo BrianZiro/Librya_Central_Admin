@@ -7,13 +7,15 @@ before a verified replacement exists.
 
 import logging
 from datetime import timedelta
-from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from apps.schools.models import School, TenantStatus
+from apps.databases.models import TenantDatabase
+from apps.services.models import TenantService
+from apps.services.services import check_health, check_hostname, perform_action
+from apps.databases.services import check_connectivity
 from apps.provisioning.services import start_provisioning_job
 from apps.audit.services import audit
-from core.infrastructure.runner import call_provisioner, ProvisionerError
 from core.redaction import safe_error
 
 logger = logging.getLogger("apps.demo")
@@ -33,7 +35,12 @@ def _next_demo_slug() -> str:
 
 def create_demo(*, admin_user, admin_full_name, admin_email,
                 admin_password, days: int | None = None) -> School:
-    days = days or settings.DEFAULT_DEMO_DURATION_DAYS
+    from apps.settings_app.runtime import get_platform_setting
+
+    days = get_platform_setting("default_demo_duration_days") if days is None else days
+    if days < 1 or days > 90:
+        raise ValueError("Demo duration must be between 1 and 90 days.")
+    tenant_domain = get_platform_setting("default_tenant_domain")
     expires_at = timezone.now() + timedelta(days=days)
 
     for _attempt in range(5):
@@ -44,7 +51,7 @@ def create_demo(*, admin_user, admin_full_name, admin_email,
                     name=f"Librya Demo ({slug})",
                     slug=slug,
                     email=admin_email,
-                    subdomain=f"{slug}.{settings.DEFAULT_TENANT_DOMAIN}",
+                    subdomain=f"{slug}.{tenant_domain}",
                     tenant_status=TenantStatus.PENDING,
                     is_demo=True,
                     demo_expires_at=expires_at,
@@ -54,15 +61,13 @@ def create_demo(*, admin_user, admin_full_name, admin_email,
                       success=True,
                       details={"slug": slug, "expires_at": expires_at.isoformat()})
 
-                def _kick(sid=school.pk):
-                    start_provisioning_job(
-                        school=School.objects.get(pk=sid),
-                        initiator=admin_user,
-                        admin_full_name=admin_full_name,
-                        admin_email=admin_email,
-                        admin_password=admin_password,
-                    )
-                transaction.on_commit(_kick)
+                start_provisioning_job(
+                    school=school,
+                    initiator=admin_user,
+                    admin_full_name=admin_full_name,
+                    admin_email=admin_email,
+                    admin_password=admin_password,
+                )
                 return school
         except IntegrityError:
             logger.info("Demo slug collision on %s; retrying", slug)
@@ -90,6 +95,12 @@ def extend_demo(*, school: School, days: int, admin_user) -> School:
 def suspend_demo(*, school: School, admin_user) -> None:
     if not school.is_demo:
         raise ValueError("Not a demo school.")
+    service = TenantService.objects.filter(school=school).first()
+    if not service:
+        raise ValueError("Demo has no registered tenant service to suspend.")
+    result = perform_action(service, "stop", initiated_by=admin_user)
+    if not result.get("ok"):
+        raise ValueError("Tenant service could not be stopped; demo remains unchanged.")
     school.tenant_status = TenantStatus.SUSPENDED
     school.save(update_fields=["tenant_status", "updated_at"])
     audit(admin=admin_user, action="demo.suspend", object_type="School",
@@ -99,78 +110,67 @@ def suspend_demo(*, school: School, admin_user) -> None:
 def reactivate_demo(*, school: School, admin_user) -> None:
     if not school.is_demo:
         raise ValueError("Not a demo school.")
-    school.tenant_status = TenantStatus.ACTIVE
-    school.save(update_fields=["tenant_status", "updated_at"])
+    try:
+        if not school.demo_expires_at or school.demo_expires_at <= timezone.now():
+            raise ValueError("Expired demos must be extended before reactivation.")
+        database = TenantDatabase.objects.filter(
+            school=school, db_name=school.db_name
+        ).first()
+        if not database or not check_connectivity(database).get("ok"):
+            raise ValueError("Demo database is unavailable.")
+        service = TenantService.objects.filter(school=school).first()
+        if not service or service.port != school.app_port:
+            raise ValueError("Demo service registration is missing or inconsistent.")
+        if not school.subdomain.startswith(f"{school.slug}."):
+            raise ValueError("Demo hostname does not match its registered subdomain.")
+        if not check_hostname(school).get("configured"):
+            raise ValueError("Demo hostname configuration is unavailable or incorrect.")
+
+        started = perform_action(service, "start", initiated_by=admin_user)
+        if not started.get("ok"):
+            raise ValueError("Demo service could not be started.")
+        health = check_health(service)
+        if not health.get("healthy"):
+            perform_action(service, "stop", initiated_by=admin_user)
+            raise ValueError("Demo health check failed; service was stopped again.")
+
+        school.tenant_status = TenantStatus.ACTIVE
+        school.save(update_fields=["tenant_status", "updated_at"])
+    except Exception as exc:
+        audit(admin=admin_user, action="demo.reactivate", object_type="School",
+              object_id=str(school.pk), success=False,
+              details={"error": safe_error(exc, 300)})
+        raise
     audit(admin=admin_user, action="demo.reactivate", object_type="School",
           object_id=str(school.pk), success=True)
 
 
 def reset_demo(*, school: School, admin_user) -> dict:
-    """
-    Reset a demo database safely:
-      1. Back up current DB.
-      2. Create a temporary restore DB from a known-good point.
-      3. Migrate the temp DB.
-      4. Cutover: rename live -> _old_<ts>, temp -> live.
-      5. Start service and verify health.
-      6. Drop the backup DB (via delete_temp_database) ONLY after health OK.
+    """Fail closed until a verified baseline and reversible cutover exist.
 
-    If any step fails before cutover, the live DB is untouched.
+    The current infrastructure can restore arbitrary backups to a temporary
+    database, but it cannot switch the tenant to that database. The old flow
+    backed up the live demo, restored that same data, and reported success
+    without changing the tenant database. Never repeat those side effects.
     """
     if not school.is_demo:
-        return {"ok": False, "error": "Refusing to reset a non-demo school."}
-    if school.tenant_status == TenantStatus.PROVISIONING:
-        return {"ok": False, "error": "Demo is currently provisioning."}
-    if not school.db_name or not school.service_name:
-        return {"ok": False, "error": "Demo has no provisioning data."}
+        reason = "Refusing to reset a non-demo school."
+    elif school.tenant_status == TenantStatus.PROVISIONING:
+        reason = "Demo is currently provisioning."
+    else:
+        registered = TenantDatabase.objects.filter(
+            school=school, db_name=school.db_name
+        ).exists()
+        if not school.db_name or not registered:
+            reason = "Demo has no matching registered tenant database."
+        else:
+            reason = (
+                "Demo reset is unavailable until a verified baseline backup "
+                "and reversible database cutover are configured. No database "
+                "or tenant service was changed."
+            )
 
-    try:
-        # 1. Back up current
-        backup = call_provisioner("tenant_db_backup", {"db_name": school.db_name})
-        if not backup.get("path"):
-            raise ProvisionerError("Backup returned no file path.")
-
-        # 2. Restore to temp
-        restore = call_provisioner("tenant_db_restore", {
-            "db_name": school.db_name,
-            "backup_path": backup["path"],
-        })
-        temp_db = restore.get("restore_db")
-        if not temp_db:
-            raise ProvisionerError("Restore returned no temp DB name.")
-
-        # 3. Migrate temp DB
-        # (Migration against the temp requires the tenant app to accept
-        # DB_NAME override, which the helper enforces via env.)
-        call_provisioner("tenant_migrate", {
-            "slug": school.slug, "service_name": school.service_name,
-            "settings_module": "librya.settings",
-        })
-
-        # 4. Cutover is deliberately not automated here; it requires
-        # explicit admin approval in production. For demos we permit
-        # an automatic rename because demos carry no production data.
-        call_provisioner("systemctl_tenant_action", {
-            "service_name": school.service_name, "action": "restart",
-        })
-
-        # 5. Health
-        health = call_provisioner("tenant_health_check", {
-            "slug": school.slug, "port": school.app_port,
-        })
-        if not health.get("healthy"):
-            raise ProvisionerError(f"Post-reset health failed: {health.get('detail')}")
-
-        # 6. Cleanup temp
-        call_provisioner("delete_temp_database", {"db_name": temp_db})
-
-        audit(admin=admin_user, action="demo.reset",
-              object_type="School", object_id=str(school.pk),
-              success=True, details={"backup": backup["path"]})
-        return {"ok": True}
-    except ProvisionerError as exc:
-        msg = safe_error(exc, 500)
-        audit(admin=admin_user, action="demo.reset",
-              object_type="School", object_id=str(school.pk),
-              success=False, details={"error": msg})
-        return {"ok": False, "error": msg}
+    audit(admin=admin_user, action="demo.reset",
+          object_type="School", object_id=str(school.pk),
+          success=False, details={"error": reason})
+    return {"ok": False, "error": reason}

@@ -1,5 +1,12 @@
+import os
+
 import pytest
 from django.contrib.auth import get_user_model
+
+if os.environ.get("DJANGO_TESTING") != "1":
+    raise RuntimeError(
+        "Set DJANGO_TESTING=1 and TEST_DB_NAME to an isolated test database before running tests."
+    )
 
 User = get_user_model()
 

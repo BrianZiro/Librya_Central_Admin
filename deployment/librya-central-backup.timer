@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Librya Central tenant backup cycle hourly
+
+[Timer]
+OnBootSec=5min
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5min
+Unit=librya-central-backup.service
+
+[Install]
+WantedBy=timers.target

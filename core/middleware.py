@@ -27,7 +27,7 @@ class AdminOnlyMiddleware:
 
     def __call__(self, request):
         path = request.path
-        if path.startswith("/admin/"):
+        if path.startswith("/admin/login/"):
             return self.get_response(request)
 
         if any(path.startswith(p) for p in PUBLIC_PATH_PREFIXES):

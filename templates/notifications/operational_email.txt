@@ -1,0 +1,5 @@
+{{ title }}
+
+{{ message }}
+
+Open Librya Central Administration to review this operational notification.

@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="panel-header"><h1>{{ case.title }}</h1><span class="badge">{{ case.get_status_display }}</span></div>
+<p>School: <a href="{% url 'schools:detail' case.school.pk %}">{{ case.school.name }}</a></p>
+<p>{{ case.description|linebreaksbr }}</p>
+<p>Opened by {{ case.created_by|default:"system" }} at {{ case.created_at|date:"Y-m-d H:i" }}</p>
+<section class="panel"><h2>Update case</h2><form method="post">{% csrf_token %}<input type="hidden" name="action" value="update">{{ update_form.as_p }}<button class="btn btn-primary">Save changes</button></form></section>
+<section class="panel"><h2>Internal notes</h2>{% for note in notes %}<article><p>{{ note.body|linebreaksbr }}</p><small>{{ note.author|default:"system" }} · {{ note.created_at|date:"Y-m-d H:i" }}</small></article>{% empty %}<p>No notes yet.</p>{% endfor %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="note">{{ note_form.as_p }}<button class="btn btn-secondary">Add internal note</button></form></section>
+{% endblock %}

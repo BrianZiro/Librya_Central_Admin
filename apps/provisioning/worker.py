@@ -23,13 +23,15 @@ import uuid
 
 from django.conf import settings
 from django.db import close_old_connections, connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
+from apps.schools.models import School, TenantStatus
 from core.services.audit import audit
 from .models import (
     IN_FLIGHT_STATES, JobStatus, ProvisioningJob,
 )
-from .services import execute_job
+from .services import execute_job, OwnershipLost
 
 logger = logging.getLogger("apps.provisioning.worker")
 
@@ -83,7 +85,13 @@ def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
         stale = list(
             ProvisioningJob.objects
             .select_for_update(skip_locked=True)
-            .filter(status__in=IN_FLIGHT_STATES, heartbeat_at__lt=cutoff)
+            .filter(status__in=IN_FLIGHT_STATES)
+            .filter(
+                Q(heartbeat_at__lt=cutoff)
+                | Q(heartbeat_at__isnull=True, claimed_at__lt=cutoff)
+                | Q(heartbeat_at__isnull=True, claimed_at__isnull=True,
+                    updated_at__lt=cutoff)
+            )
         )
         for job in stale:
             old_worker = job.worker_id
@@ -117,6 +125,9 @@ def recover_stale_jobs(stale_after_seconds: int | None = None) -> int:
                     "status", "last_error",
                     "worker_id", "claimed_at", "heartbeat_at", "updated_at",
                 ])
+                School.objects.filter(
+                    pk=job.school_id, tenant_status=TenantStatus.PROVISIONING,
+                ).update(tenant_status=TenantStatus.FAILED, updated_at=timezone.now())
                 logger.error("Job %s exceeded retries after stale worker", job.pk)
                 audit(admin=None, action="provisioning.attention",
                       object_type="ProvisioningJob", object_id=str(job.pk),
@@ -136,36 +147,45 @@ def claim_next_job(wid: str) -> ProvisioningJob | None:
     Returns the claimed row, or None if no job is available.
     """
     with transaction.atomic():
-        job = (
+        candidate = (
             ProvisioningJob.objects
             .select_for_update(skip_locked=True)
             .filter(status=JobStatus.PENDING)
             .order_by("created_at")
             .first()
         )
-        if job is None:
-            return None
+        return _claim_locked_job(candidate, wid)
 
-        now = timezone.now()
-        updated = (
+
+def claim_job(job_id: str, wid: str) -> ProvisioningJob | None:
+    """Claim a specific pending job for the explicit one-shot command."""
+    with transaction.atomic():
+        candidate = (
             ProvisioningJob.objects
-            .filter(pk=job.pk, status=JobStatus.PENDING)
-            .update(
-                status=JobStatus.CLAIMED,
-                worker_id=wid,
-                claimed_at=now,
-                heartbeat_at=now,
-                updated_at=now,
-            )
+            .select_for_update(skip_locked=True)
+            .filter(pk=job_id, status=JobStatus.PENDING)
+            .first()
         )
-        if updated != 1:
-            logger.warning("Claim race lost for job %s", job.pk)
-            return None
+        return _claim_locked_job(candidate, wid)
 
-        job.refresh_from_db()
-        logger.info("Worker %s claimed job %s (school=%s)",
-                    wid, job.pk, job.school.slug)
-        return job
+
+def _claim_locked_job(candidate, wid: str) -> ProvisioningJob | None:
+    if candidate is None:
+        return None
+    now = timezone.now()
+    updated = ProvisioningJob.objects.filter(
+        pk=candidate.pk, status=JobStatus.PENDING,
+    ).update(
+        status=JobStatus.CLAIMED, worker_id=wid,
+        claimed_at=now, heartbeat_at=now, updated_at=now,
+    )
+    if updated != 1:
+        logger.warning("Claim race lost for job %s", candidate.pk)
+        return None
+    candidate.refresh_from_db()
+    logger.info("Worker %s claimed job %s (school=%s)",
+                wid, candidate.pk, candidate.school.slug)
+    return candidate
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +198,7 @@ def release_job(job_id: str, wid: str, *, reason: str = "") -> None:
         job = (
             ProvisioningJob.objects
             .select_for_update()
-            .filter(pk=job_id, worker_id=wid)
+            .filter(pk=job_id, worker_id=wid, status__in=IN_FLIGHT_STATES)
             .first()
         )
         if job is None:
@@ -202,9 +222,6 @@ def release_job(job_id: str, wid: str, *, reason: str = "") -> None:
 # ---------------------------------------------------------------------------
 # Run one job
 # ---------------------------------------------------------------------------
-
-class OwnershipLost(Exception):
-    pass
 
 
 def run_one_job(job: ProvisioningJob, wid: str) -> None:

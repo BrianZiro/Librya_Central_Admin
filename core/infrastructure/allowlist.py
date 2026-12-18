@@ -5,6 +5,7 @@ ALLOWED_OPERATIONS = frozenset({
     "allocate_port",
     "create_tenant_database",
     "create_tenant_role",
+    "tenant_db_connectivity",
     "write_tenant_env",
     "create_tenant_directory",
     "write_tenant_service",
@@ -15,16 +16,20 @@ ALLOWED_OPERATIONS = frozenset({
     "tenant_migrate",
     "tenant_create_superuser",
     "tenant_health_check",
+    "tenant_hostname_check",
     "tenant_db_size",
     "tenant_db_backup",
+    "tenant_db_backup_verify",
+    "tenant_db_backup_delete",
     "tenant_db_restore",
-    "delete_temp_database",
 })
 
 SENSITIVE_OPERATIONS = frozenset({
     "create_tenant_role",
     "write_tenant_env",
     "tenant_create_superuser",
-    "delete_temp_database",
     "tenant_db_restore",
+    "tenant_db_backup",
+    "tenant_db_backup_verify",
+    "tenant_db_backup_delete",
 })

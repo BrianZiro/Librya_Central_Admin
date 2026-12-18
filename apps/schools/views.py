@@ -6,6 +6,7 @@ from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from core.mixins import require_superuser
 from core.services.audit import audit
+from .lifecycle import reactivate_school, suspend_school
 from .models import School
 from .forms import SchoolCreateForm, SchoolUpdateForm
 
@@ -55,7 +56,11 @@ def school_create(request):
                 with transaction.atomic():
                     school = form.save(commit=False)
                     school.tenant_status = "pending"
-                    school.subdomain = f"{school.slug}.librya.co.ke"
+                    from apps.settings_app.runtime import get_platform_setting
+                    school.subdomain = (
+                        f"{school.slug}."
+                        f"{get_platform_setting('default_tenant_domain')}"
+                    )
                     school.save()
 
                     audit(
@@ -66,23 +71,23 @@ def school_create(request):
                         request=request,
                     )
 
-                    # Defer job creation until after commit (Problem 6).
                     admin_name = form.cleaned_data["initial_admin_full_name"]
                     admin_email = form.cleaned_data["initial_admin_email"]
                     admin_password = form.cleaned_data["initial_admin_password"]
-                    school_id = school.pk
-
-                    def _kick_off():
-                        from apps.provisioning.services import start_provisioning_job
-                        start_provisioning_job(
-                            school=School.objects.get(pk=school_id),
-                            initiator=request.user,
-                            admin_full_name=admin_name,
-                            admin_email=admin_email,
-                            admin_password=admin_password,
-                        )
-
-                    transaction.on_commit(_kick_off)
+                    from apps.provisioning.services import start_provisioning_job
+                    start_provisioning_job(
+                        school=school,
+                        initiator=request.user,
+                        admin_full_name=admin_name,
+                        admin_email=admin_email,
+                        admin_password=admin_password,
+                    )
+                    from apps.notifications.services import notify_admins
+                    notify_admins(
+                        title="School registration queued",
+                        message=f"Provisioning was queued for school {school.slug}.",
+                        event_key=f"school-registration:{school.pk}",
+                    )
 
                 messages.success(
                     request,
@@ -119,11 +124,11 @@ def school_suspend(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":
         return render(request, "schools/confirm_suspend.html", {"school": school})
-    school.tenant_status = "suspended"
-    school.save(update_fields=["tenant_status", "updated_at"])
-    audit(admin=request.user, action="school.suspend", object_type="School",
-          object_id=str(school.pk), success=True, request=request)
-    messages.success(request, "School suspended.")
+    try:
+        suspend_school(school=school, admin_user=request.user)
+        messages.success(request, "School suspended and its tenant service stopped.")
+    except ValueError as exc:
+        messages.error(request, str(exc))
     return redirect("schools:detail", pk=school.pk)
 
 
@@ -132,11 +137,11 @@ def school_reactivate(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":
         return render(request, "schools/confirm_reactivate.html", {"school": school})
-    school.tenant_status = "active"
-    school.save(update_fields=["tenant_status", "updated_at"])
-    audit(admin=request.user, action="school.reactivate", object_type="School",
-          object_id=str(school.pk), success=True, request=request)
-    messages.success(request, "School reactivated.")
+    try:
+        reactivate_school(school=school, admin_user=request.user)
+        messages.success(request, "School reactivated after infrastructure health checks.")
+    except ValueError as exc:
+        messages.error(request, str(exc))
     return redirect("schools:detail", pk=school.pk)
 
 
@@ -145,6 +150,11 @@ def school_archive(request, pk):
     school = get_object_or_404(School, pk=pk)
     if request.method != "POST":
         return render(request, "schools/confirm_archive.html", {"school": school})
+    try:
+        suspend_school(school=school, admin_user=request.user)
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect("schools:detail", pk=school.pk)
     school.tenant_status = "archived"
     school.save(update_fields=["tenant_status", "updated_at"])
     audit(admin=request.user, action="school.archive", object_type="School",

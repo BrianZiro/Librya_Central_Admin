@@ -4,53 +4,39 @@
   <h1>Database: {{ database.db_name }}</h1>
   <div class="btn-group">
     <form method="post" action="{% url 'databases:refresh_size' database.pk %}">
-      {% csrf_token %}
-      <button class="btn btn-secondary">Refresh size</button>
+      {% csrf_token %}<button class="btn btn-secondary">Refresh size</button>
     </form>
-    <a class="btn btn-primary" href="{% url 'databases:backup' database.pk %}">
-      Create backup
-    </a>
+    <a class="btn btn-primary" href="{% url 'databases:backup' database.pk %}">Create backup</a>
   </div>
 </div>
-
-<p>School: <a href="{% url 'schools:detail' database.school.pk %}">
-  {{ database.school.name }}</a></p>
-
+<p>School: <a href="{% url 'schools:detail' database.school.pk %}">{{ database.school.name }}</a></p>
 <dl class="detail-grid">
   <dt>DB user</dt><dd>{{ database.db_user }}</dd>
   <dt>Size</dt><dd>{{ database.size_mb|default:"—" }} MB</dd>
   <dt>Last migration</dt><dd>{{ database.last_migration_at|date:"Y-m-d H:i"|default:"—" }}</dd>
-  <dt>Last backup</dt><dd>{{ database.last_backup_at|date:"Y-m-d H:i"|default:"—" }}</dd>
-  <dt>Connectivity</dt>
-  <dd>
-    {% if connection.ok %}OK{% else %}
-      <span class="badge badge-failed">FAILED</span>
-      {% if connection.error %}<small>{{ connection.error }}</small>{% endif %}
-    {% endif %}
-  </dd>
+  <dt>Last successful backup</dt><dd>{{ database.last_backup_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+  <dt>Next scheduled backup</dt><dd>{{ database.next_backup_at|date:"Y-m-d H:i"|default:"—" }}</dd>
+  <dt>Connectivity</dt><dd>{% if connection.ok %}OK{% else %}<span class="badge badge-failed">FAILED</span>{% if connection.error %}<small>{{ connection.error }}</small>{% endif %}{% endif %}</dd>
 </dl>
-
 <h2>Backups</h2>
 <table class="table">
-  <thead>
-    <tr><th>When</th><th>Status</th><th>Size</th><th>Path</th><th></th></tr>
-  </thead>
+  <thead><tr><th>When</th><th>Type</th><th>Status</th><th>Size</th><th>Verification</th><th>Retention</th><th></th></tr></thead>
   <tbody>
     {% for b in backups %}
       <tr>
         <td>{{ b.created_at|date:"Y-m-d H:i" }}</td>
+        <td>{{ b.get_backup_type_display }}</td>
         <td><span class="badge badge-{{ b.status }}">{{ b.status }}</span></td>
-        <td>{{ b.size_mb|default:"—" }}</td>
-        <td><code>{{ b.file_path|default:"—" }}</code></td>
+        <td>{{ b.size_mb|default:"—" }} MB</td>
+        <td>{% if b.is_verified %}Artifact verified{% else %}Not verified{% endif %}{% if b.restore_tested_at %}<br>Restore tested {{ b.restore_tested_at|date:"Y-m-d H:i" }}{% endif %}</td>
+        <td>{{ b.expires_at|date:"Y-m-d H:i"|default:"—" }}</td>
         <td>
-          {% if b.status == "completed" %}
-            <a href="{% url 'databases:restore' database.pk b.pk %}">Restore…</a>
-          {% endif %}
+          {% if b.is_verified %}<a href="{% url 'databases:restore' database.pk b.pk %}">Restore…</a>{% endif %}
+          {% if b.status == "failed" and b.attempts < 3 %}<form method="post" action="{% url 'databases:backup_retry' database.pk b.pk %}">{% csrf_token %}<button class="btn btn-secondary">Retry</button></form>{% endif %}
+          {% if b.safe_error_detail %}<small>{{ b.safe_error_detail }}</small>{% endif %}
         </td>
       </tr>
-    {% empty %}
-      <tr><td colspan="5" class="empty">No backups yet.</td></tr>
-    {% endfor %}
+    {% empty %}<tr><td colspan="7" class="empty">No backups yet.</td></tr>{% endfor %}
   </tbody>
 </table>
 {% endblock %}

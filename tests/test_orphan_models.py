@@ -11,6 +11,14 @@ def test_provisioning_populates_database_and_service(mock_prov, school, superuse
     def fake(op, params=None, timeout=None):
         if op == "allocate_port":
             return {"port": 8123}
+        if op == "create_tenant_database":
+            return {"verified": True}
+        if op == "create_tenant_role":
+            return {"verified": True}
+        if op == "tenant_db_connectivity":
+            return {"connected": True}
+        if op == "systemctl_tenant_action":
+            return {"ok": True, "active": True}
         if op == "tenant_health_check":
             return {"healthy": True}
         return {}
